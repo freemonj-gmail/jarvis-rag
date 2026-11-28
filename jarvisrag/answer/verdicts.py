@@ -85,25 +85,6 @@ def _response_is_dismissive(response_text: str) -> bool:
     return False
 
 
-# Phrases an answer uses to report that something specific is absent. Unlike the
-# dismissive markers, these appear INSIDE otherwise-substantive answers.
-_HEDGE_MARKERS = (
-    "does not contain", "do not contain", "does not state", "do not state",
-    "does not explicitly", "do not explicitly", "does not specify", "do not specify",
-    "does not mention", "do not mention", "does not provide", "do not provide",
-    "is not specified", "are not specified", "is not stated", "are not stated",
-    "could not determine", "cannot determine", "not enough information",
-)
-
-
-def _answer_hedges_about_missing_detail(response_text: str) -> bool:
-    """True when a substantive answer still reports a key detail as absent."""
-    text = " ".join((response_text or "").lower().split())
-    if not text:
-        return False
-    return any(marker in text for marker in _HEDGE_MARKERS)
-
-
 ANSWER_COMPLETE = "answered"
 
 
@@ -134,8 +115,9 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
     as absent in endless wordings ("is not provided", "isn't listed", "there's no
     mention", "I wasn't able to locate"), and a marker list misses most of them
     (measured 0/7 on paraphrased non-answers, while the model judged 16/16 for
-    the answered-vs-not decision). Falls back to the deterministic markers if the
-    model is unavailable or replies off-format."""
+    the answered-vs-not decision). If the model is unavailable or replies
+    off-format, the answer is treated as complete: no follow-up retrieval, the
+    same as before the check existed."""
     if not (response_text or "").strip() or _response_is_dismissive(response_text):
         return ANSWER_UNANSWERED
     prompt = _COMPLETENESS_PROMPT.format(question=user_query, answer=response_text)
@@ -144,7 +126,7 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
             response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
         verdict = " ".join((response.message.content or "").split()).upper()
     except Exception as exc:
-        debug_print(f"[debug] Answer completeness check failed ({type(exc).__name__}); using markers.")
+        debug_print(f"[debug] Answer completeness check failed ({type(exc).__name__}); treating as answered.")
         verdict = ""
     # UNANSWERED contains ANSWERED, so test it first.
     for word, label in (("UNANSWERED", ANSWER_UNANSWERED), ("PARTIAL", ANSWER_PARTIAL), ("ANSWERED", ANSWER_COMPLETE)):
@@ -152,8 +134,8 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
             debug_print(f"[debug] Answer completeness: {label}.")
             return label
     if verdict:
-        debug_print(f"[debug] Unrecognized completeness verdict: {verdict[:60]}; using markers.")
-    return ANSWER_PARTIAL if _answer_hedges_about_missing_detail(response_text) else ANSWER_COMPLETE
+        debug_print(f"[debug] Unrecognized completeness verdict: {verdict[:60]}; treating as answered.")
+    return ANSWER_COMPLETE
 
 
 _EVIDENCE_TOPIC_PROMPT = (

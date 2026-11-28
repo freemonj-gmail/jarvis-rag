@@ -94,8 +94,15 @@ class SpeechContextTests(unittest.TestCase):
 
         llm = self._FakeLLM('{"1|II": "two", "2|VIII": "the eighth"}')
         self.assertEqual(_resolve_spoken_tokens("World War II; Henry VIII.", llm), "World War two; Henry the eighth.")
-        # Without the model, the fixed rule still reads a name's numeral.
-        self.assertEqual(_resolve_spoken_tokens("Henry VIII ruled.", None), "Henry the Eighth ruled.")
+        # Without the model, the fixed rule keeps every numeral's value as a plain
+        # number rather than guessing from a word list which ones are names.
+        self.assertEqual(_resolve_spoken_tokens("Henry VIII ruled.", None), "Henry eight ruled.")
+        self.assertEqual(_resolve_spoken_tokens("After World War II, Rocky IV.", None), "After World War two, Rocky four.")
+        # Any well-formed I/V/X numeral, not a fixed handful.
+        self.assertEqual(_resolve_spoken_tokens("Louis XIV and Pius IX.", None), "Louis fourteen and Pius nine.")
+        # Letters and abbreviations that only look like numerals are left alone.
+        for text in ("Malcolm X spoke.", "Washington DC grew.", "Vitamin C helps.", "Henry XVX ruled."):
+            self.assertEqual(_resolve_spoken_tokens(text, None), text)
 
     def test_reading_that_changes_a_number_is_rejected(self):
         from jarvisrag.speech import _resolve_spoken_tokens
@@ -108,6 +115,15 @@ class SpeechContextTests(unittest.TestCase):
 
         for llm in (self._FakeLLM("not json"), self._FakeLLM(error=RuntimeError("down")), None):
             self.assertEqual(_resolve_spoken_tokens("Dr. Smith filed in 1903.", llm), "Doctor Smith filed in 1903.")
+
+    def test_without_the_model_a_number_is_not_guessed_to_be_money(self):
+        # Whether a bare number is money is a question of meaning, decided by the
+        # context step; a word such as "tax" in the sentence does not make it so.
+        from jarvisrag.speech import _normalize_spoken_semantics
+
+        spoken = _normalize_spoken_semantics("The tax table has 1,250 rows.")
+        self.assertNotIn("dollars", spoken)
+        self.assertIn("rows", spoken)
 
     def test_shared_model_settings_are_never_changed(self):
         from jarvisrag.speech import _resolve_spoken_tokens

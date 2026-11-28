@@ -14,29 +14,9 @@ from jarvisrag.common.numbers import drop_thousands_commas, INTEGER_PATTERN
 # "Elm Dr." (Drive), or "Henry III" (the Third) from "Section III" (three).
 # That disambiguation must happen upstream, so we expand the common cases here
 # with lightweight, context-aware rules BEFORE the text reaches the TTS engine.
+# Where the reading depends on meaning, the context step (speech/context.py)
+# decides; these rules cover the forms with one reading, and are the fallback.
 # This runs on the spoken path only; printed/displayed output is unaffected.
-
-# Roman-numeral name suffixes -> ordinal words (e.g. "Henry III" -> "the Third").
-_ROMAN_NAME_ORDINALS = {
-    "II": "the Second",
-    "III": "the Third",
-    "IV": "the Fourth",
-    "V": "the Fifth",
-    "VI": "the Sixth",
-    "VII": "the Seventh",
-    "VIII": "the Eighth",
-}
-
-
-# Words commonly followed by a Roman numeral that are NOT personal names, so we
-# must NOT rewrite "Section III" -> "Section the Third" or "World War II" ->
-# "World War the Second".
-_NON_NAME_BEFORE_ROMAN = frozenset({
-    "section", "chapter", "part", "volume", "article", "phase", "type",
-    "class", "appendix", "act", "book", "title", "figure", "table", "war",
-    "level", "grade", "stage", "group", "round", "episode", "step", "tier",
-})
-
 
 # Spoken word for each digit, used to read ZIP codes one digit at a time.
 _DIGIT_WORDS = {
@@ -99,6 +79,20 @@ _DOLLAR_SCALE_SUFFIX = (
     r"(?:\s*(?P<abbr>[kKmMbBtT])(?![A-Za-z])"
     r"|\s+(?P<word>[Tt]housand|[Mm]illion|[Bb]illion|[Tt]rillion))?"
 )
+
+
+# A well-formed Roman numeral written in I, V and X (1 to 39).
+_ROMAN_IVX = re.compile(r"X{0,3}(?:IX|IV|V?I{0,3})")
+
+
+def _roman_value(roman: str) -> int:
+    """The value of a Roman numeral written in I, V and X."""
+    values = {"I": 1, "V": 5, "X": 10}
+    total = 0
+    for i, ch in enumerate(roman):
+        value = values[ch]
+        total += -value if i + 1 < len(roman) and values[roman[i + 1]] > value else value
+    return total
 
 
 def _cardinal_words(digits: str) -> str:
@@ -246,7 +240,7 @@ def _normalize_for_speech(text: str, roman_numerals: bool = True) -> str:
       * Titles before a name:  "Dr./Mr./Mrs./Ms./Prof./St. <Name>" -> spoken word
       * Address abbreviations: remaining "Dr." -> "Drive", "St." -> "Street"
       * Generational suffixes: "Jr."/"J-R" -> "Junior", "Sr."/"S-R" -> "Senior"
-      * Name numerals:         "<Name> III"/"I-I-I" -> "<Name> the Third"
+      * Roman numerals:        "<Word> XIV"/"I-I-I" -> "<Word> fourteen"/"three"
       * Slash dates:           "1/15/2026" -> "January fifteenth, twenty twenty-six"
 
     Rules are case-sensitive where it matters (e.g. "Ms" -> "Miss" but "MS",
@@ -296,28 +290,21 @@ def _normalize_for_speech(text: str, roman_numerals: bool = True) -> str:
     s = re.sub(r"\bSr\b", "Senior", s)
     s = re.sub(r"\bS-R\b", "Senior", s)
 
-    # 4) Roman-numeral name suffixes -> ordinal words, skipping structural words
-    #    (Section, World War, Type, ...) that are not personal names.
+    # 4) Roman numerals after a word -> the plain number. Whether one is a name's
+    #    ordinal ("Henry the Eighth") or a count ("World War Two", "Rocky Four")
+    #    depends on meaning, which the context step decides; without the model,
+    #    the plain number always keeps the value and never claims an ordinal.
+    #    Only well-formed numerals of two or more I/V/X letters (2 to 39) are read
+    #    here; a lone letter ("Vitamin C", "Malcolm X") or one using L/C/D/M
+    #    ("Washington DC", "CD") is as likely an ordinary letter or abbreviation.
     def _roman_repl(match: "re.Match[str]") -> str:
-        prefix_word = match.group(1)
-        roman = match.group(2).upper().replace("-", "").replace(".", "")
-        if prefix_word.lower() in _NON_NAME_BEFORE_ROMAN:
+        roman = re.sub(r"[-.]", "", match.group(2))
+        if len(roman) < 2 or not _ROMAN_IVX.fullmatch(roman):
             return match.group(0)
-        ordinal = _ROMAN_NAME_ORDINALS.get(roman)
-        if not ordinal:
-            return match.group(0)
-        return f"{prefix_word} {ordinal}"
+        return f"{match.group(1)} {_cardinal_words(str(_roman_value(roman)))}"
 
-    #    When the context step runs, it reads Roman numerals by meaning instead
-    #    ("World War Two", "Rocky Four", "Henry the Eighth"); this rule is the
-    #    fallback for when the model is unavailable.
     if roman_numerals:
-        s = re.sub(
-            r"\b([A-Za-z]+)\s+"
-            r"((?:I-I-I|I-I|I\.I\.I|VIII|VII|VI|IV|III|II|V))\b",
-            _roman_repl,
-            s,
-        )
+        s = re.sub(r"\b([A-Za-z]+)\s+([IVX](?:[-.]?[IVX])*)\b(?![-.]?[A-Za-z])", _roman_repl, s)
 
     # 5) ZIP codes in addresses -> read digit by digit. Only fire on a strong
     #    address signal so ordinary 5-digit numbers (years, counts, IDs) are
@@ -356,48 +343,6 @@ def _normalize_for_speech(text: str, roman_numerals: bool = True) -> str:
     return s
 
 
-# Words that, when present in the same sentence as a comma-grouped number,
-# strongly imply the number is a dollar amount and should be spoken as such.
-_TTS_MONEY_KEYWORDS = (
-    "income", "wages", "salary", "salaries", "tax", "taxes", "withheld",
-    "withholding", "deduction", "deductions", "credit", "credits", "refund",
-    "refunds", "paid", "payment", "payments", "balance", "due", "owed",
-    "owing", "amount", "amounts", "total", "totals", "subtotal", "fee",
-    "fees", "cost", "costs", "price", "expense", "expenses", "revenue",
-    "revenues", "earnings", "compensation", "interest", "dividend",
-    "dividends", "contribution", "contributions", "agi", "gross",
-    "adjusted", "exemption", "exemptions", "loan", "principal", "mortgage",
-    "premium", "rebate", "value", "values", "dollars", "dollar",
-)
-
-
-def _add_dollar_sign_in_financial_context(text: str) -> str:
-    """Prepend `$` to comma-grouped numbers (e.g. `453,172`, `8,577.50`)
-    when their sentence mentions a money keyword. This lets the existing
-    `$N` -> 'N dollars' rule fire so the spoken output says 'dollars'
-    instead of just reading a bare number.
-
-    We only touch comma-grouped numbers (>= 1,000 with thousands separator)
-    to avoid mangling years, line numbers, phone digits, dates, etc. Numbers
-    already written with the word "dollar(s)" are skipped so we don't produce
-    "dollars dollars"."""
-    money_pattern = re.compile(
-        r"(?<![\w$,])(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)(?!\w)(?![,\d])(?!\s*[Dd]ollars?\b)"
-    )
-    keywords = _TTS_MONEY_KEYWORDS
-    # Split on sentence boundaries while keeping the boundary characters so
-    # we can rejoin without altering pause cues.
-    parts = re.split(r"(?<=[.!?])\s+", text)
-    rewritten: list[str] = []
-    for sentence in parts:
-        lowered = sentence.lower()
-        has_money_word = any(kw in lowered for kw in keywords)
-        if has_money_word:
-            sentence = money_pattern.sub(r"$\1", sentence)
-        rewritten.append(sentence)
-    return " ".join(rewritten)
-
-
 def _spoken_dollar_amount(match):
     whole = match.group(1).replace(",", "")
     frac = match.group(2) or ""
@@ -432,8 +377,6 @@ def _normalize_spoken_semantics(text: str) -> str:
     # the rules can still see periods and hyphens ("Dr.", "J-R", "I-I-I").
     cleaned = _normalize_for_speech(cleaned)
     cleaned = re.sub(r"https?://\S+", " link omitted ", cleaned)
-    # Recognize money-shaped numbers in financial sentences (no `$` needed).
-    cleaned = _add_dollar_sign_in_financial_context(cleaned)
     cleaned = re.sub(
         r"\$\s*(" + INTEGER_PATTERN + r")(?:\.(\d{1,2}))?" + _DOLLAR_SCALE_SUFFIX,
         _spoken_dollar_amount,

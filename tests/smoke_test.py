@@ -273,6 +273,16 @@ class SmokeTests(unittest.TestCase):
         kept = filter_informative_documents(mixed_docs)
         assert len(kept) == 1 and "Form W-2" in kept[0].text
 
+    def test_short_ocr_text_is_judged_without_a_keyword_list(self):
+        # A short TrOCR result is kept when it reads as content (a date/ID/amount
+        # or mostly real words), whatever kind of document it came from.
+        from jarvisrag.extraction.images import JpegExtractor
+        is_valid = JpegExtractor._is_valid_ocr_text
+        for kept in ("Expires 2030", "Total due", "Room 214B"):
+            assert is_valid(None, kept), kept
+        for dropped in ("xqz vvk", "ab cd", "Hello"):
+            assert not is_valid(None, dropped), dropped
+
     def test_line_aware_chunking_is_stable(self):
         from llama_index.core.schema import Document as LlamaDocument
         form_text = "Employer: Example Corp\nWages: 125000\nFederal income tax withheld: 22000\nState wages: 125000"

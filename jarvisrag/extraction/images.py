@@ -17,7 +17,7 @@ from llama_index.core.schema import Document
 from jarvisrag.config import JARVIS_ENABLE_PAGE_PIPELINE, logger
 from jarvisrag.extraction.indexing import chunk_text
 from jarvisrag.extraction.pagepipe import PageProcessor
-from jarvisrag.text.textproc import normalize_text
+from jarvisrag.text.textproc import _load_system_english_vocab, normalize_text
 from jarvisrag.extraction.pdf import _documents_from_page
 
 
@@ -36,6 +36,23 @@ try:
     trocr_available = True
 except Exception:
     trocr_available = False
+
+
+def _is_readable_short_text(text: str) -> bool:
+    """Whether a short OCR result reads as real content rather than noise: at
+    least two words, and either a token carrying a digit (a date, ID or amount)
+    or mostly general English words. Too short for the vocabulary-ratio garbage
+    gate, which needs a larger sample."""
+    tokens = re.findall(r"\w+", text)
+    if len(tokens) < 2:
+        return False
+    if any(any(ch.isdigit() for ch in token) for token in tokens):
+        return True
+    words = [token.lower() for token in tokens if token.isalpha() and len(token) >= 3]
+    if not words:
+        return False
+    vocab = _load_system_english_vocab()
+    return sum(word in vocab for word in words) * 2 >= len(words)
 
 
 class JpegExtractor:
@@ -305,27 +322,7 @@ class JpegExtractor:
         normalized = normalize_text(text)
 
         if len(normalized) < 20:
-
-            keywords = [
-                "dob",
-                "date",
-                "birth",
-                "license",
-                "name",
-                "expiry",
-                "issue",
-                "address",
-            ]
-
-            lower = normalized.lower()
-
-            if (
-                any(keyword in lower for keyword in keywords)
-                and len(re.findall(r"\w+", normalized)) >= 2
-            ):
-                return True
-
-            return False
+            return _is_readable_short_text(normalized)
 
         if re.fullmatch(r"[\W_]+", normalized):
             return False

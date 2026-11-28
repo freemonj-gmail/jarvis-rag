@@ -72,6 +72,8 @@ _SYNTHESIS_ANSWER_SHAPE_RULE = (
     "yourself, do not restate the evidence verbatim, and do not append filler or meta-commentary.\n"
     "- Include every fact the question asks for, but nothing beyond it; when the question names specific "
     "fields or items, report those rather than summarizing the whole document.\n"
+    "- When the question names a condition (a year, age group, category, plan, place or similar), state each "
+    "value together with the condition it applies to, so the answer shows it is the figure for that case.\n"
     "- Prefer a short, complete answer over a long one; once the question is fully answered, end.\n"
 )
 

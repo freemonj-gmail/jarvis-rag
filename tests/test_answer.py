@@ -603,17 +603,15 @@ class DomainCascadeTests(unittest.TestCase):
         self.assertEqual(out["completeness"], answer_verdicts.ANSWER_PARTIAL)
 
     def test_long_non_answer_is_not_adopted_whatever_its_wording(self):
-        # Longer than the dismissive-length guard and free of hedge markers, so
-        # only the meaning-based verdict can reject it.
+        # Longer than the dismissive-length guard, so only the meaning-based
+        # verdict can reject it.
         import jarvisrag.answer.pipeline as ans
-        from jarvisrag.answer import verdicts as answer_verdicts
         non_answer = (
             "These records cover retirement plan contribution limits, survivor annuities and "
             "earnings tests for several years; a lamp return and its tracking number are "
             "nowhere among them, so that part of your question is outside this material entirely."
         )
         self.assertFalse(ans._response_is_dismissive(non_answer))
-        self.assertFalse(answer_verdicts._answer_hedges_about_missing_detail(non_answer))
         with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
         ), _patch_answer("_answer_with_review_loop", return_value=(non_answer, True, "ok")
         ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_UNANSWERED):
@@ -666,11 +664,13 @@ class AnswerCompletenessTests(unittest.TestCase):
             self.assertEqual(verdict, ANSWER_UNANSWERED)
             self.assertEqual(llm.prompts, [])
 
-    def test_unavailable_model_falls_back_to_phrase_markers(self):
-        from jarvisrag.answer.verdicts import ANSWER_COMPLETE, ANSWER_PARTIAL
+    def test_without_a_verdict_the_answer_stands(self):
+        # No phrase list second-guesses the answer: without a verdict, no
+        # follow-up retrieval is started.
+        from jarvisrag.answer.verdicts import ANSWER_COMPLETE
         hedged = "The order number is BX-1042, but the evidence does not state a delivery date."
-        self.assertEqual(self._verdict(None, answer=hedged, error=RuntimeError("down"))[0], ANSWER_PARTIAL)
-        self.assertEqual(self._verdict("maybe", answer="The order number is BX-1042.")[0], ANSWER_COMPLETE)
+        self.assertEqual(self._verdict(None, answer=hedged, error=RuntimeError("down"))[0], ANSWER_COMPLETE)
+        self.assertEqual(self._verdict("maybe", answer=hedged)[0], ANSWER_COMPLETE)
 
 
 class CascadeTriggerTests(unittest.TestCase):

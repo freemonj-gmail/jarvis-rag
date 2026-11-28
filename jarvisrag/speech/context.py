@@ -47,6 +47,8 @@ _SPOKEN_FORM_PROMPT = (
     "- an abbreviation written with periods between its letters: its capital letters, separated by spaces, "
     "unless it stands for words people say in full;\n"
     "- a year: the way years are spoken;\n"
+    "- an amount of money (clear from the sentence even without a currency sign): the number followed by its "
+    "currency;\n"
     "- a number that counts or measures something: an ordinary quantity, even when it looks like a year;\n"
     "- an identifier such as a postal code, phone, account or serial number: digit by digit;\n"
     "- a form, section, flight, room or model number: the way people say such codes, usually in pairs of digits;\n"
