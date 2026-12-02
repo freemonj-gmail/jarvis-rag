@@ -152,7 +152,7 @@ from jarvisrag.retrieval import (
 )
 
 from jarvisrag.answer.runtime import QueryRuntime
-from jarvisrag.answer.verdicts import _response_is_dismissive
+from jarvisrag.answer.verdicts import _is_non_answer
 from jarvisrag.answer.generation import _llm_output_budget
 from jarvisrag.answer.grounding import _review_answer_against_evidence
 from jarvisrag.answer.fallbacks import (

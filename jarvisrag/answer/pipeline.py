@@ -31,7 +31,7 @@ from jarvisrag.text.query import (
 from jarvisrag.answer.verdicts import (
     _answer_completeness,
     _evidence_concerns_question,
-    _response_is_dismissive,
+    _is_non_answer,
     _turn_continues_previous,
     ANSWER_COMPLETE,
     ANSWER_UNANSWERED,
@@ -198,7 +198,7 @@ def _direct_answer(turn: Turn, runtime: QueryRuntime) -> tuple[str, dict[str, ob
         response = runtime.doc_chat_engine.chat(user_query)
         response_text = str(response).strip()
         debug_print("[debug] Used legacy chat response mode.")
-        if _response_is_dismissive(response_text):
+        if _is_non_answer(user_query, response_text, runtime.llm):
             if os.environ.get("JARVIS_ALLOW_GENERAL_KNOWLEDGE", "1") == "1":
                 debug_print("[debug] Chat-mode response was dismissive; falling back to general LLM knowledge.")
                 gk_answer = _answer_from_general_knowledge(turn.effective_query, runtime.llm)
@@ -366,7 +366,9 @@ def _draft_answer(turn: Turn, runtime: QueryRuntime) -> None:
         turn.review_passed = False
         turn.review_reason = "no query-supported evidence was retrieved"
 
-    turn.answer_was_dismissive = bool(turn.response_text) and _response_is_dismissive(turn.response_text)
+    turn.answer_was_dismissive = bool(turn.response_text) and _is_non_answer(
+        turn.effective_query, turn.response_text, runtime.llm
+    )
 
     if turn.review_passed and turn.answer_was_dismissive:
         debug_print("[debug] Reviewed answer is dismissive; demoting to trigger fallback chain.")
@@ -493,7 +495,7 @@ def _resolve_unanswered(turn: Turn, runtime: QueryRuntime) -> None:
             if turn.evidence_off_topic
             else _build_topic_details_preview(effective_user_query, runtime.all_docs, runtime.llm)
         )
-        if topic_preview and not _response_is_dismissive(topic_preview):
+        if topic_preview:
             debug_print("[debug] Applied direct topic corpus fallback.")
             turn.response_text = topic_preview
         elif os.environ.get("JARVIS_ALLOW_GENERAL_KNOWLEDGE", "1") == "1":

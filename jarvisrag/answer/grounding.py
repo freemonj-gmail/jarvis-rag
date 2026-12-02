@@ -13,7 +13,7 @@ from llama_index.llms.ollama import Ollama
 from jarvisrag.common.numbers import canonical_number, NUMBER_PATTERN
 from jarvisrag.speech import _SOURCE_REFERENCE_RE
 from jarvisrag.text.query import _query_requests_reasoning, _query_requests_refinement
-from jarvisrag.answer.verdicts import _response_is_dismissive
+from jarvisrag.answer.verdicts import _is_non_answer
 
 
 # Not inside a word or after a decimal point; the number itself is read by the
@@ -54,7 +54,7 @@ def _review_answer_against_evidence(
     # Diagnostic switch only: JARVIS_ENABLE_ANSWER_REVIEW=0 skips the review loop.
     if os.environ.get("JARVIS_ENABLE_ANSWER_REVIEW", "1") != "1":
         return True, "review disabled"
-    if _response_is_dismissive(answer):
+    if _is_non_answer(user_query, answer, llm_client):
         return True, "answer is already a not-found response"
     if not evidence_lines:
         return False, "no retrieved evidence available for review"
@@ -62,29 +62,11 @@ def _review_answer_against_evidence(
     reasoning_requested = _query_requests_reasoning(user_query)
     refinement_requested = _query_requests_refinement(user_query) or "\n" in user_query.strip()
 
-    # Deterministic guard: if the latest turn asks for reasoning/implications,
-    # an answer that is just a short value+source citation (e.g.
-    # "Registration: $125.50 (file.pdf, page 1)") is a recycled value answer,
-    # not reasoning. Fail it without an LLM round-trip so the cascade can route
-    # to the reasoning extractor or surface the unverified best answer with a
-    # caveat.
-    if reasoning_requested:
-        answer_compact = " ".join((answer or "").split())
-        answer_lower = answer_compact.lower()
-        reasoning_markers_in_answer = (
-            "implication", "imply", "implies", "infer", "suggest", "likely",
-            "would", "could", "might", "may ", "hypothes", "because",
-            "therefore", "as a result", "cannot determine", "does not state",
-            "does not contain", "is silent", "evidence does not",
-        )
-        has_reasoning_marker = any(m in answer_lower for m in reasoning_markers_in_answer)
-        has_money_value = bool(re.search(r"\$\s*\d", answer_compact))
-        if has_money_value and not has_reasoning_marker and len(answer_compact.split()) < 25:
-            return False, (
-                "answer recycles a value/source citation without addressing the requested "
-                "reasoning or implications"
-            )
-
+    # Whether an answer to a reasoning question gives reasoning or only recycles
+    # a value is left to the reviewer's reasoning rule below. A word-and-dollar
+    # shortcut used to fail it unseen, and it also failed every correct value
+    # answer to a value question worded "based on ..." or "what would be ..."
+    # (measured: shortcut 10/15, reviewer 15/15 on each of 3 runs).
     if reasoning_requested:
         support_rule = (
             "The user is asking for evidence-grounded reasoning. Return PASS if the answer separates retrieved facts "

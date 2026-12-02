@@ -17,6 +17,7 @@ from jarvisrag.iotools import Spinner
 from jarvisrag.text.query import _is_refinement_turn, _latest_user_turn, _query_requests_reasoning
 from jarvisrag.answer.generation import _ANSWER_MAX_TOKENS, _hit_output_cap, _llm_output_budget
 from jarvisrag.answer.grounding import _review_answer_against_evidence, _unsupported_answer_values
+from jarvisrag.answer.verdicts import _objection_claims_unsupported
 from jarvisrag.answer.fallbacks import (
     _distill_answer_from_evidence,
     _extractive_reasoning_answer_from_evidence,
@@ -208,6 +209,9 @@ def _answer_with_review_loop(
 
     review_feedback = ""
     last_review_reason = ""
+    # Set when the last failure was this module's own finding that the answer
+    # states values absent from the evidence (not the reviewer's free text).
+    last_failure_unsupported_values = False
     best_answer = ""
     # When the user is asking for reasoning/implications, the value-shaped
     # fallbacks (distillation, value extractor) will recycle a dollar figure
@@ -277,6 +281,7 @@ def _answer_with_review_loop(
                 evidence_lines,
                 llm_client,
             )
+            unsupported_values_failure = False
             if review_passed:
                 # The model reviewer can pass an answer that states a figure the
                 # evidence never gives (a GPA read out of garbled scanned text).
@@ -286,6 +291,7 @@ def _answer_with_review_loop(
                 unsupported = _unsupported_answer_values(answer, [*evidence_lines, user_query, prior_answer])
                 if unsupported:
                     review_passed = False
+                    unsupported_values_failure = True
                     review_reason = (
                         "The answer states values that are not in the evidence: "
                         f"{', '.join(sorted(unsupported))}. State only values the evidence gives."
@@ -296,6 +302,7 @@ def _answer_with_review_loop(
 
             debug_print(f"[debug] Answer review failed on attempt {attempt}: {review_reason}")
             last_review_reason = review_reason
+            last_failure_unsupported_values = unsupported_values_failure
             review_feedback = review_reason
             best_answer = answer
 
@@ -314,9 +321,9 @@ def _answer_with_review_loop(
                 break
 
     if best_answer:
-        hallucination_markers = ("hallucinat", "outside", "not present", "not in the evidence", "invent", "external", "made up", "fabricat")
-        reason_lower = last_review_reason.lower()
-        looks_hallucinated = any(marker in reason_lower for marker in hallucination_markers)
+        looks_hallucinated = last_failure_unsupported_values or _objection_claims_unsupported(
+            last_review_reason, llm_client
+        )
         if looks_hallucinated and not _unsupported_answer_values(
             best_answer, [*evidence_lines, user_query, prior_answer]
         ):

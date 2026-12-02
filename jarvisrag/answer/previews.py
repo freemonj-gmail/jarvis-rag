@@ -29,12 +29,14 @@ from jarvisrag.text.textproc import is_low_information_text
 from jarvisrag.answer.fallbacks import (
     _evidence_present_fallback,
     _extractive_summary_answer_from_evidence,
-    _not_found_answer,
 )
 from jarvisrag.answer.synthesis import _answer_with_review_loop
+from jarvisrag.answer.verdicts import _is_non_answer
 
 
 def _build_topic_details_preview(user_query: str, documents: list[Document], llm_client: Ollama, max_items: int = 4) -> str:
+    """An answer from a direct scan of the documents for the question's terms,
+    or "" when the scan finds nothing or yields no reviewed answer."""
     terms = _query_terms(user_query)
     if not terms:
         return ""
@@ -57,10 +59,7 @@ def _build_topic_details_preview(user_query: str, documents: list[Document], llm
 
     ranked.sort(key=lambda item: item[0], reverse=True)
     if not ranked:
-        topic = ", ".join(anchor_terms + _query_topic_terms(terms, anchor_terms)[:3])
-        if require_value:
-            return f"I did not find indexed evidence with specific values for {topic}."
-        return f"I did not find extracted document text about {topic} in the indexed corpus."
+        return ""
 
     topic_label = ", ".join(_query_topic_terms(terms, anchor_terms)[:3] or terms[:3])
     if anchor_terms:
@@ -88,11 +87,10 @@ def _build_topic_details_preview(user_query: str, documents: list[Document], llm
         evidence_lines,
         llm_client,
     )
-    if synthesized and review_passed:
+    if synthesized and review_passed and not _is_non_answer(user_query, synthesized, llm_client):
         return synthesized
     debug_print(f"[debug] Corpus fallback answer failed review: {review_reason}")
-
-    return _not_found_answer(user_query, review_reason)
+    return ""
 
 
 def _build_source_details_preview(user_query: str, documents: list[Document], llm_client: Ollama, max_items: int = 8) -> str:

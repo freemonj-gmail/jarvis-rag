@@ -36,6 +36,7 @@ os.environ.setdefault("JARVIS_ENABLE_TTS", "0")
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from jarvisrag.evaluation.privacy import private_runtime_output
+from jarvisrag.evaluation.answer_quality import refusal_by_wording
 from jarvisrag.evaluation import (
     compare_answer_reports,
     confirm_regressions,
@@ -90,7 +91,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.persist_dir:
         os.environ["JARVIS_PERSIST_DIR"] = os.path.abspath(os.path.expanduser(args.persist_dir))
 
-    from jarvisrag.answer.verdicts import _response_is_dismissive
     from jarvisrag.answer.grounding import _unsupported_answer_values
     from jarvisrag.answer.evidence import _evidence_source_labels
     from jarvisrag.answer.pipeline import handle_query
@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             cases,
             answer_query,
             repeat=args.repeat,
-            is_refusal=_response_is_dismissive,
+            is_refusal=refusal_by_wording,
             include_case_details=args.case_details,
             conversations=conversations,
             start_conversation=start_conversation,

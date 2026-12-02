@@ -119,6 +119,7 @@ class ReviewerCorroborationTests(unittest.TestCase):
         reviewer = lambda *_a, **_k: (False, "these values are not present in the evidence")
         with _patch_answer("_synthesize_evidence_answer", return_value=answer_text), \
                 _patch_answer("_review_answer_against_evidence", side_effect=reviewer), \
+                _patch_answer("_objection_claims_unsupported", return_value=True), \
                 _patch_answer("_extractive_reasoning_answer_from_evidence", return_value=""), \
                 _patch_answer("_extractive_summary_answer_from_evidence", return_value="EXTRACTIVE"), \
                 _patch_answer("_distill_answer_from_evidence", return_value=""), \
@@ -175,6 +176,7 @@ class ReviewerCorroborationTests(unittest.TestCase):
         # loop falls back to distillation and then to the draft itself.
         with _patch_answer("_synthesize_evidence_answer", return_value=draft), \
                 _patch_answer("_review_answer_against_evidence", return_value=(False, "does not answer the question")), \
+                _patch_answer("_objection_claims_unsupported", return_value=False), \
                 _patch_answer("_distill_answer_from_evidence", return_value=distilled), \
                 _patch_answer("_forced_extractive_summary_from_evidence", return_value="EXTRACTIVE"):
             return answer_module._answer_with_review_loop(
@@ -207,6 +209,56 @@ class ReviewerCorroborationTests(unittest.TestCase):
             )
         self.assertEqual(answer, "The evidence has no 2031 figure.")
         self.assertTrue(ok)
+
+    def test_own_finding_of_an_invented_value_needs_no_objection_verdict(self):
+        from jarvisrag.answer import pipeline as answer_module
+
+        # The reviewer passes, but every draft states a figure the evidence lacks:
+        # the loop's own finding marks the answer as unsupported without asking
+        # the model to read the reason.
+        with _patch_answer("_synthesize_evidence_answer", return_value="The 2026 IRA limit is $9,999."), \
+                _patch_answer("_review_answer_against_evidence", return_value=(True, "ok")), \
+                _patch_answer("_objection_claims_unsupported") as objection, \
+                _patch_answer("_extractive_reasoning_answer_from_evidence", return_value=""), \
+                _patch_answer("_extractive_summary_answer_from_evidence", return_value="EXTRACTIVE"):
+            answer, ok, _ = answer_module._answer_with_review_loop("What is the IRA limit?", self.EVIDENCE, object())
+        self.assertEqual(answer, "EXTRACTIVE")
+        self.assertTrue(ok)
+        objection.assert_not_called()
+
+    def test_objection_verdict_reads_the_reviewer_reason(self):
+        from jarvisrag.answer.verdicts import _objection_claims_unsupported
+
+        llm = AnswerCompletenessTests._VerdictLLM("UNSUPPORTED")
+        self.assertTrue(_objection_claims_unsupported("It relies on general knowledge, not the lease.", llm))
+        self.assertIn("relies on general knowledge", llm.prompts[0])
+        self.assertFalse(_objection_claims_unsupported("Misses the deadline.", AnswerCompletenessTests._VerdictLLM("OTHER")))
+        down = AnswerCompletenessTests._VerdictLLM(error=RuntimeError("down"))
+        self.assertFalse(_objection_claims_unsupported("Invented a date.", down))
+
+    def test_a_short_value_answer_to_a_reasoning_worded_question_goes_to_the_reviewer(self):
+        # "based on" marks the question as asking for reasoning, but it asks for
+        # a value; the reviewer, not a word-and-dollar shortcut, judges the answer.
+        from jarvisrag.answer.grounding import _review_answer_against_evidence
+
+        class Replies(AnswerCompletenessTests._VerdictLLM):
+            def __init__(self, replies):
+                super().__init__()
+                self.replies = iter(replies)
+
+            def chat(self, messages):
+                self.reply = next(self.replies)
+                return super().chat(messages)
+
+        llm = Replies(["ANSWERED", "PASS\nThe answer gives the total stated in the email."])
+        passed, _ = _review_answer_against_evidence(
+            "What was the total price paid based on the order email?",
+            "Total paid: $43,690 (order_email.eml)",
+            ["- order_email.eml: Vehicle price $42,300. Total paid $43,690."],
+            llm,
+        )
+        self.assertTrue(passed)
+        self.assertEqual(len(llm.prompts), 2)
 
     def test_source_references_are_not_claims(self):
         from jarvisrag.answer.grounding import _unsupported_answer_values
@@ -503,7 +555,7 @@ class DomainCascadeTests(unittest.TestCase):
             return_value=(["- Email.emlx: unrelated text (Email.emlx)"], ["Email.emlx"], set()),
         ), _patch_answer("_answer_with_review_loop",
             return_value=("The evidence does not contain an RMA number.", True, "ok"),
-        ):
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_UNANSWERED):
             self.assertIsNone(
                 ans._cascade_domain_answer("q", self._domains(), [], llm=Mock())
             )
@@ -540,7 +592,7 @@ class DomainCascadeTests(unittest.TestCase):
             return self._per_domain_evidence(query, domains)
 
         with _patch_answer("_retrieve_domain_evidence", side_effect=record), _patch_answer("_answer_with_review_loop", return_value=("The evidence does not contain it.", True, "ok")
-        ):
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_UNANSWERED):
             ans._cascade_domain_answer("q", self._two_domains(), [], llm=Mock())
         self.assertEqual(sorted(calls), [["mail"], ["reference"]])
 
@@ -554,6 +606,8 @@ class DomainCascadeTests(unittest.TestCase):
 
         with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
         ), _patch_answer("_answer_with_review_loop", side_effect=answer), _patch_answer("_corpus_relevance", side_effect=lambda q, idx: {"ref-index": 0.9, "mail-index": 0.1}[idx]
+        ), _patch_answer("_answer_completeness",
+            side_effect=lambda q, text, llm: ans.ANSWER_COMPLETE if "ECR-1" in text else ans.ANSWER_UNANSWERED,
         ):
             out = ans._cascade_domain_answer("q", self._two_domains(), [], llm=Mock())
         self.assertIsNotNone(out)
@@ -627,15 +681,14 @@ class DomainCascadeTests(unittest.TestCase):
         self.assertEqual(out["completeness"], answer_verdicts.ANSWER_PARTIAL)
 
     def test_long_non_answer_is_not_adopted_whatever_its_wording(self):
-        # Longer than the dismissive-length guard, so only the meaning-based
-        # verdict can reject it.
+        # Worded unlike any refusal phrase, so only the meaning-based verdict can
+        # reject it.
         import jarvisrag.answer.pipeline as ans
         non_answer = (
             "These records cover retirement plan contribution limits, survivor annuities and "
             "earnings tests for several years; a lamp return and its tracking number are "
             "nowhere among them, so that part of your question is outside this material entirely."
         )
-        self.assertFalse(ans._response_is_dismissive(non_answer))
         with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
         ), _patch_answer("_answer_with_review_loop", return_value=(non_answer, True, "ok")
         ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_UNANSWERED):
@@ -689,12 +742,30 @@ class AnswerCompletenessTests(unittest.TestCase):
         self.assertIn("What is the order number and delivery date?", llm.prompts[0])
         self.assertIn(self._PARAPHRASED, llm.prompts[0])
 
-    def test_empty_or_dismissive_answer_needs_no_model_call(self):
+    def test_empty_answer_needs_no_model_call(self):
         from jarvisrag.answer.verdicts import ANSWER_UNANSWERED
-        for answer in ("", "I could not find that."):
-            verdict, llm = self._verdict("ANSWERED", answer=answer)
-            self.assertEqual(verdict, ANSWER_UNANSWERED)
-            self.assertEqual(llm.prompts, [])
+        verdict, llm = self._verdict("ANSWERED", answer="")
+        self.assertEqual(verdict, ANSWER_UNANSWERED)
+        self.assertEqual(llm.prompts, [])
+
+    def test_a_short_non_answer_is_judged_by_meaning(self):
+        from jarvisrag.answer.verdicts import _is_non_answer
+        q = "Who was the plumber that fixed the leak?"
+        # A refusal worded unlike any refusal phrase.
+        self.assertTrue(_is_non_answer(q, "Nothing here identifies the plumber.", self._VerdictLLM("UNANSWERED")))
+        # An answer worded like a refusal phrase.
+        q2 = "Does the protein bar contain peanuts?"
+        self.assertFalse(_is_non_answer(q2, "No. The bar does not contain peanuts.", self._VerdictLLM("ANSWERED")))
+        self.assertFalse(_is_non_answer(q, "Nothing here.", self._VerdictLLM(error=RuntimeError("down"))))
+
+    def test_a_verdict_is_remembered_for_the_same_model(self):
+        from jarvisrag.answer.verdicts import _answer_completeness, _is_non_answer
+        llm = self._VerdictLLM("UNANSWERED")
+        q, a = "When does the policy renew?", "The renewal date isn't listed."
+        self.assertTrue(_is_non_answer(q, a, llm))
+        _answer_completeness(q, a, llm)
+        self.assertEqual(len(llm.prompts), 1)
+        self.assertEqual(len(self._verdict("PARTIAL", answer=a)[1].prompts), 1)  # another model asks again
 
     def test_without_a_verdict_the_answer_stands(self):
         # No phrase list second-guesses the answer: without a verdict, no
@@ -808,6 +879,14 @@ class StickyDomainRoutingTests(unittest.TestCase):
 class EvidenceTopicTests(unittest.TestCase):
     """Evidence that shares words with a question but is about something else is
     not presented as relevant: the question is answered from general knowledge."""
+
+    def test_topic_scan_without_matches_returns_nothing(self):
+        from llama_index.core.schema import Document as LlamaDocument
+        from jarvisrag.answer.previews import _build_topic_details_preview
+        docs = [LlamaDocument(text="Quarterly garden club newsletter.", metadata={"file_path": "club.pdf"})]
+        llm = Mock()
+        self.assertEqual(_build_topic_details_preview("Who was the plumber that fixed the leak?", docs, llm), "")
+        llm.chat.assert_not_called()
 
     _EVIDENCE = [
         "- policy.pdf, page 9: Policy endorsements: nuclear hazard; strikes, riots and civil commotions",

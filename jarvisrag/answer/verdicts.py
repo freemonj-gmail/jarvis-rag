@@ -5,6 +5,7 @@ evidence about the question at all, and whether a new message continues the
 previous exchange. Each is a one-word model verdict with a rule-based fallback.
 """
 
+import weakref
 from typing import Any
 
 from llama_index.core.base.llms.types import ChatMessage, MessageRole
@@ -14,75 +15,27 @@ from jarvisrag.iotools import Spinner
 from jarvisrag.text.query import _looks_like_follow_up, _structural_follow_up
 
 
-# A genuine "I have nothing" response is short. Longer text that merely contains
-# or opens with a hedging phrase is a real answer and must not be discarded.
+# A genuine "I have nothing" response is short. A long answer that merely opens
+# with a hedge ("The evidence does not give the 2026 figure, but section ...
+# sets the age-50 catch-up at ...") is a real, useful answer and must never be
+# discarded for an evidence dump, so only short answers are judged.
 _DISMISSIVE_MAX_CHARS = 240
 
 
-def _response_is_dismissive(response_text: str) -> bool:
-    text = " ".join((response_text or "").strip().lower().split())
+def _is_non_answer(user_query: str, response_text: str, llm_client: Any) -> bool:
+    """Whether a short answer gives the user nothing they asked for: a not-found
+    reply in any wording, or a reply about something else. Judged by meaning
+    (the completeness verdict, UNANSWERED) instead of refusal phrases. Measured
+    on 44 short answers across unrelated subjects: phrases 23/44 (most
+    paraphrased refusals missed; "the bar does not contain peanuts" taken for a
+    refusal), the verdict 43/44 on each of 3 runs. Without a verdict the answer
+    stands."""
+    text = (response_text or "").strip()
     if not text:
         return True
-
-    exact_markers = {
-        "empty response",
-        "no information is available",
-        "no information available",
-        "the provided page is blank",
-        "provided page is blank",
-        "page is blank",
-    }
-    if text in exact_markers:
-        return True
-
-    # Catch generic refusal-style answers without clobbering long evidence previews.
-    prefix_markers = [
-        "i could not find a clear answer",
-        "i could not find an answer",
-        "i cannot find a clear answer",
-        "i cannot find an answer",
-        "i could not find",
-        "i cannot find",
-        "i did not find",
-        "i don't find",
-        "i do not find",
-        "the provided evidence does not",
-        "the evidence does not",
-        "the indexed documents do not",
-        "the indexed corpus does not",
-        "the documents do not",
-        "the provided context does not",
-        "the context does not",
-        "the supplied context does not",
-    ]
-    # A genuine refusal is SHORT. A long answer that merely OPENS with a hedge
-    # ("The evidence does not give the 2026 figure, but section 219(b)(5)(B)(ii)
-    # sets the age-50 catch-up at ...") is a real, useful answer and must not be
-    # thrown away -- discarding it costs the user the answer AND replaces it with
-    # a raw evidence dump. Same length guard the substring markers below use.
-    if len(text) <= _DISMISSIVE_MAX_CHARS and any(text.startswith(marker) for marker in prefix_markers):
-        return True
-
-    # As a final safeguard, only treat marker substrings as dismissive when the
-    # response is very short (likely a generic fallback, not a real evidence block).
-    contains_markers = [
-        "empty response",
-        "no information is available",
-        "provided page is blank",
-        "page is blank",
-        "no information available",
-        "cannot find",
-        "could not find",
-        "did not find",
-        "does not contain",
-        "does not mention",
-        "do not contain",
-        "do not mention",
-    ]
-    if len(text) <= _DISMISSIVE_MAX_CHARS and any(marker in text for marker in contains_markers):
-        return True
-
-    return False
+    if len(" ".join(text.split())) > _DISMISSIVE_MAX_CHARS:
+        return False
+    return _answer_completeness(user_query, text, llm_client) == ANSWER_UNANSWERED
 
 
 ANSWER_COMPLETE = "answered"
@@ -130,10 +83,17 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
     (measured 0/7 on paraphrased non-answers, while the model judged 16/16 for
     the answered-vs-not decision). If the model is unavailable or replies
     off-format, the answer is treated as complete: no follow-up retrieval, the
-    same as before the check existed."""
-    if not (response_text or "").strip() or _response_is_dismissive(response_text):
+    same as before the check existed. A turn asks about the same answer at
+    several steps (review, demotion, cascade, topic check), so verdicts are
+    remembered per model."""
+    if not (response_text or "").strip():
         return ANSWER_UNANSWERED
-    prompt = _COMPLETENESS_PROMPT.format(question=_question_for_judging(user_query), answer=response_text)
+    question = _question_for_judging(user_query)
+    memo = _completeness_memo(llm_client)
+    key = (question, response_text)
+    if memo is not None and key in memo:
+        return memo[key]
+    prompt = _COMPLETENESS_PROMPT.format(question=question, answer=response_text)
     try:
         with Spinner("Checking the answer"):
             response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
@@ -145,10 +105,73 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
     for word, label in (("UNANSWERED", ANSWER_UNANSWERED), ("PARTIAL", ANSWER_PARTIAL), ("ANSWERED", ANSWER_COMPLETE)):
         if verdict.startswith(word):
             debug_print(f"[debug] Answer completeness: {label}.")
+            if memo is not None:
+                if len(memo) >= _COMPLETENESS_MEMO_SIZE:
+                    memo.clear()
+                memo[key] = label
             return label
     if verdict:
         debug_print(f"[debug] Unrecognized completeness verdict: {verdict[:60]}; treating as answered.")
     return ANSWER_COMPLETE
+
+
+_COMPLETENESS_MEMO_SIZE = 256
+
+
+# Keyed by client identity: the Ollama client is not hashable. An entry is
+# dropped when its client is garbage-collected, so a new client that reuses the
+# address never sees old verdicts.
+_COMPLETENESS_MEMOS: dict[int, dict[tuple[str, str], str]] = {}
+
+
+def _completeness_memo(llm_client: Any) -> dict[tuple[str, str], str] | None:
+    """The verdict memo for one model client; None when the client cannot be
+    weakly referenced (then nothing is remembered)."""
+    key = id(llm_client)
+    memo = _COMPLETENESS_MEMOS.get(key)
+    if memo is None:
+        try:
+            weakref.finalize(llm_client, _COMPLETENESS_MEMOS.pop, key, None)
+        except TypeError:
+            return None
+        memo = _COMPLETENESS_MEMOS[key] = {}
+    return memo
+
+
+_OBJECTION_PROMPT = (
+    "You read a reviewer's objection to an answer that was checked against source evidence.\n"
+    "UNSUPPORTED - the objection says the answer states something the evidence does not support: a fact, number, "
+    "date, name, or claim that is absent from the evidence, contradicts it, misreads it, or comes from outside "
+    "knowledge instead of the evidence.\n"
+    "OTHER - the objection is only that the answer is incomplete, off-target, too generic, or leaves out "
+    "information the evidence does contain.\n"
+    "If the objection says both, reply UNSUPPORTED.\n"
+    "Reply with exactly one word: UNSUPPORTED or OTHER.\n\n"
+    "Objection: {reason}\n\nVerdict:"
+)
+
+
+def _objection_claims_unsupported(review_reason: str, llm_client: Any) -> bool:
+    """Whether a reviewer's free-text objection says the answer states something
+    the evidence does not support, judged by meaning. Words such as "not
+    present" or "invent" miss most wordings ("not contained", "not explicitly
+    stated", "relies on general knowledge"): measured on 56 objections (40 real
+    from reviews, 16 from unrelated subjects), the words 33/56, the verdict 54/56
+    on each of 3 runs. Without a verdict the objection is taken as OTHER."""
+    if not (review_reason or "").strip() or llm_client is None:
+        return False
+    prompt = _OBJECTION_PROMPT.format(reason=" ".join(review_reason.split()))
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Objection check failed ({type(exc).__name__}); treating it as OTHER.")
+        return False
+    if verdict.startswith("UNSUPPORTED"):
+        return True
+    if not verdict.startswith("OTHER"):
+        debug_print(f"[debug] Unrecognized objection verdict: {verdict[:60]}; treating it as OTHER.")
+    return False
 
 
 _EVIDENCE_TOPIC_PROMPT = (

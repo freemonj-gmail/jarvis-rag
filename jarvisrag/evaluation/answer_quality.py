@@ -157,6 +157,37 @@ def _default_is_refusal(answer: str) -> bool:
     return not _normalized(answer)
 
 
+_REFUSAL_MAX_CHARS = 240
+_REFUSAL_EXACT = frozenset({
+    "empty response", "no information is available", "no information available",
+    "the provided page is blank", "provided page is blank", "page is blank",
+})
+_REFUSAL_PREFIXES = (
+    "i could not find", "i cannot find", "i did not find", "i don't find", "i do not find",
+    "the provided evidence does not", "the evidence does not", "the indexed documents do not",
+    "the indexed corpus does not", "the documents do not", "the provided context does not",
+    "the context does not", "the supplied context does not",
+)
+_REFUSAL_FRAGMENTS = (
+    "empty response", "no information is available", "provided page is blank", "page is blank",
+    "no information available", "cannot find", "could not find", "did not find",
+    "does not contain", "does not mention", "do not contain", "do not mention",
+)
+
+
+def refusal_by_wording(answer: str) -> bool:
+    """The gate's fixed refusal rule: an empty answer, or a short one (at most 240
+    characters) worded as a not-found reply. A measuring instrument only, frozen
+    so refusal rates stay comparable with saved scorecards; Jarvis itself judges
+    non-answers by meaning (answer/verdicts._is_non_answer)."""
+    text = " ".join((answer or "").strip().lower().split())
+    if not text or text in _REFUSAL_EXACT:
+        return True
+    if len(text) > _REFUSAL_MAX_CHARS:
+        return False
+    return text.startswith(_REFUSAL_PREFIXES) or any(fragment in text for fragment in _REFUSAL_FRAGMENTS)
+
+
 @dataclass(frozen=True)
 class _Grade:
     satisfied_groups: int

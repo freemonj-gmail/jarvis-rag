@@ -74,7 +74,7 @@ flowchart LR
     U --> FI[filename force-include]
     FI --> SC[lexical re-rank / filter]
     SC --> LLM[LLM answers from merged evidence]
-    LLM --> DIS{dismissive / empty?}
+    LLM --> DIS{non-answer / empty?<br/>judged by meaning}
     DIS -->|no| ANS[answer]
     DIS -->|yes| TOP{evidence about<br/>the question?}
     TOP -->|yes| PRE[evidence preview or<br/>one clarifying question]
@@ -108,6 +108,14 @@ Jarvis keeps lightweight conversational state across turns in a single session:
   knowledge (labelled as such) instead of listing the unrelated pages. Evidence
   that *is* about the question but lacks the detail asked for is still shown, or
   prompts one clarifying question.
+- **Non-answers recognized by meaning.** A short reply that gives none of what
+  was asked, however it is worded ("The resume doesn't list a GPA", "Nothing here
+  names the plumber"), is judged a non-answer by the model and starts the fallback
+  chain above. A short answer that merely sounds like a refusal ("No, the bar does
+  not contain peanuts") is kept. When review keeps failing, the model also reads
+  the reviewer's objection to tell an answer that states things the evidence does
+  not support (replaced by an evidence-based answer) from one that is only
+  incomplete.
 - **Every stated figure is checked against the evidence.** After the model
   reviewer approves an answer, each number it states (amounts, rates, years,
   scores) must appear in the retrieved evidence or the question; numbers are
