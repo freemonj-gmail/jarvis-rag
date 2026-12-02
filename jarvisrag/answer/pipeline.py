@@ -121,6 +121,9 @@ def handle_query(
             evidence_lines=turn.evidence_lines,
             domain_names=turn.routed_domain_names,
             awaiting_clarification=turn.awaiting_clarification,
+            # The source files behind the References shown with the answer; an
+            # email is listed there by subject, sender and date, not by file name.
+            reference_files=sorted(turn.domain_superseded),
         )
     except Exception as e:
         print("Context engine failed:", e)
@@ -235,8 +238,9 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
     # drops the subject keyword STICKS to the previous turn's domain, but only
     # when that domain is MORE relevant to the query than the main index —
     # otherwise it is a real topic change and we fall back to normal routing.
+    # A new question never inherits the previous turn's domains.
     domains = getattr(runtime, "domains", None)
-    prior_domain_names = turn.prior.get("domain_names")
+    prior_domain_names = turn.prior.get("domain_names") if turn.is_follow_up else None
     active_domains, keyword_domains = _domains_for_turn(
         effective_user_query, domains, prior_domain_names
     )

@@ -30,7 +30,7 @@ def mail_attachment_dir(corpus_dir: str) -> str:
 
     A SIBLING of ``corpus_dir``, never inside it: the domain loader reads the
     corpus recursively, so a nested directory would be ingested into the index.
-    Attachments are dereferenced at answer time only; nothing here is embedded."""
+    Readable document attachments are indexed with their email; images are read at answer time."""
     return os.path.normpath(corpus_dir) + "_attachments"
 
 

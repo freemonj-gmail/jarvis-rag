@@ -375,6 +375,30 @@ class FallbackConcisionTests(unittest.TestCase):
             del os.environ["JARVIS_FALLBACK_SUMMARY_CHARS"]
 
 
+class GeneralKnowledgeFallbackTests(unittest.TestCase):
+    """General knowledge never answers a question only the user's own records
+    could answer; it says plainly that the documents do not hold it."""
+
+    def _ask(self, reply):
+        from jarvisrag.answer.fallbacks import _answer_from_general_knowledge
+
+        llm = Mock()
+        llm.additional_kwargs = {}
+        llm.chat.return_value.message.content = reply
+        return _answer_from_general_knowledge("When did I buy my dishwasher?", llm)
+
+    def test_a_personal_records_question_gets_a_plain_not_found(self):
+        out = self._ask("PERSONAL_RECORDS")
+        self.assertNotIn("general model knowledge", out)
+        self.assertNotIn("PERSONAL_RECORDS", out)
+        self.assertIn("could not find", out.lower())
+
+    def test_a_general_question_still_gets_a_general_knowledge_answer(self):
+        out = self._ask("The war ended in 1945.")
+        self.assertIn("general model knowledge", out)
+        self.assertIn("1945", out)
+
+
 class SynthesisBoundedOutputTests(unittest.TestCase):
     """The synthesis prompt always carries the bounded-output directive (the fix
     for the runaway 'Synthesizing 10m00s' -> empty -> raw-dump)."""
@@ -652,6 +676,14 @@ class AnswerCompletenessTests(unittest.TestCase):
         self.assertEqual(self._verdict("PARTIAL")[0], ANSWER_PARTIAL)
         self.assertEqual(self._verdict(" answered.\n")[0], ANSWER_COMPLETE)
 
+    def test_a_follow_up_is_judged_on_its_latest_message(self):
+        from jarvisrag.answer.verdicts import _answer_completeness
+        llm = self._VerdictLLM("ANSWERED")
+        merged = "What was the total price of the lamp?\nWhen was the lamp delivered?"
+        _answer_completeness(merged, "It was delivered on March 3.", llm)
+        self.assertIn("Earlier messages (context only): What was the total price of the lamp?", llm.prompts[0])
+        self.assertIn("Latest message (judge this): When was the lamp delivered?", llm.prompts[0])
+
     def test_prompt_carries_question_and_answer(self):
         _, llm = self._verdict("PARTIAL")
         self.assertIn("What is the order number and delivery date?", llm.prompts[0])
@@ -739,6 +771,38 @@ class CascadeTriggerTests(unittest.TestCase):
         cascade.assert_called_once()
         self.assertEqual(turn["response_text"], self._PRIMARY)
         self.assertEqual(judge.call_count, 1)  # the clarification check reuses the verdict
+
+
+class StickyDomainRoutingTests(unittest.TestCase):
+    """A follow-up keeps the previous turn's domain; a new question does not
+    inherit it, however relevant that domain happens to look."""
+
+    def _run(self, continues: bool):
+        import jarvisrag.answer.pipeline as ans
+        mail = Domain(name="mail", retriever=object(), index=object(), match_any=["email"])
+        runtime = ans.QueryRuntime(all_docs=[], llm=Mock(), doc_retriever=object(), doc_index=object(), domains=[mail])
+        prior = {"user_query": "What was the total price paid for the car?", "effective_query": "What was the total price paid for the car?",
+                 "response_text": "The total price was $41,875.", "domain_names": ["mail"]}
+        domain_lookup = Mock(return_value=([], [], set()))
+        with _patch_answer("_turn_continues_previous", return_value=continues
+        ), _patch_answer("_corpus_relevance", side_effect=lambda q, index: 0.9 if index is mail.index else 0.1
+        ), _patch_answer("_retrieve_domain_evidence", domain_lookup
+        ), _patch_answer("_retrieve_query_supported_evidence", return_value=(["- resume.docx: Employers: Acme Labs, Globex."], [])
+        ), _patch_answer("fetch_mcp_evidence", return_value=[]
+        ), _patch_answer("_answer_with_review_loop", return_value=("You worked at Acme Labs and Globex.", True, "ok")
+        ), _patch_answer("_answer_completeness", return_value="answered"
+        ), _patch_answer("_evidence_concerns_question", return_value=True
+        ), contextlib.redirect_stdout(io.StringIO()):
+            ans.handle_query("Which employers appear on my resume?", runtime, prior)
+        return domain_lookup
+
+    def test_a_new_question_does_not_inherit_the_previous_domain(self):
+        self.assertEqual(self._run(continues=False).call_count, 0)
+
+    def test_a_follow_up_still_sticks_to_the_previous_domain(self):
+        lookup = self._run(continues=True)
+        self.assertGreaterEqual(lookup.call_count, 1)
+        self.assertEqual([d.name for d in lookup.call_args_list[0].args[1]], ["mail"])
 
 
 class EvidenceTopicTests(unittest.TestCase):

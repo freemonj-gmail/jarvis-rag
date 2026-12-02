@@ -202,6 +202,9 @@ def _not_found_answer(user_query: str, reason: str = "") -> str:
     return response
 
 
+_PERSONAL_RECORDS = "PERSONAL_RECORDS"
+
+
 def _answer_from_general_knowledge(user_query: str, llm_client: Any) -> str:
     """Answer a question using the LLM's own pretraining knowledge, with no
     document grounding. Used as a last-resort fallback after the RAG pipeline
@@ -214,7 +217,9 @@ def _answer_from_general_knowledge(user_query: str, llm_client: Any) -> str:
         "The user's question is NOT covered by any indexed documents, so answer "
         "from your own training knowledge.\n"
         "Be clear and complete. If you genuinely do not know, say so plainly "
-        "instead of guessing. Do not invent citations or claim a source document.\n\n"
+        "instead of guessing. Do not invent citations or claim a source document.\n"
+        f"If only the user's own records could answer the question (their own purchases, documents, "
+        f"messages, accounts or personal history), reply with exactly the single word {_PERSONAL_RECORDS}.\n\n"
         f"Question: {query}\n\nAnswer:"
     )
     answer = ""
@@ -227,6 +232,11 @@ def _answer_from_general_knowledge(user_query: str, llm_client: Any) -> str:
     except Exception as e:
         debug_print(f"[debug] General-knowledge LLM call raised: {e}")
         return f"General-knowledge fallback failed: {e}"
+    if answer.upper().startswith(_PERSONAL_RECORDS):
+        # General knowledge cannot answer a question about the user's own
+        # records, so say plainly that the documents do not hold it.
+        debug_print("[debug] Question needs the user's own records; no general-knowledge answer.")
+        return _not_found_answer(query)
     if not answer:
         # Retry once with an even more permissive prompt; some local models
         # occasionally return an empty completion on the first attempt.

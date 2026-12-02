@@ -7,6 +7,7 @@ import os
 import re
 
 from jarvisrag.config import debug_print
+from jarvisrag.extraction.mail import ATTACHMENT_MAX_BYTES as _ATTACHMENT_MAX_BYTES
 from jarvisrag.iotools import Spinner
 from jarvisrag.mcp.registry import routing_term_matches
 from jarvisrag.retrieval import (
@@ -182,15 +183,12 @@ def _retrieve_domain_evidence(
     return delivered, references, superseded
 
 
-# Per-turn bounds on runtime attachment reading: evidence emails opened,
-# attachments read, and the largest file extracted.
+# Per-turn bounds on runtime attachment reading: evidence emails opened and
+# attachments read (the largest file read is shared with indexing).
 _ATTACHMENT_MAX_EMAILS = 3
 
 
 _ATTACHMENT_MAX_FILES = 5
-
-
-_ATTACHMENT_MAX_BYTES = 25_000_000
 
 
 def _evidence_email_paths(evidence_lines: list[str], domains: list[Domain]) -> list[tuple[str, str]]:
@@ -221,12 +219,19 @@ def _evidence_email_paths(evidence_lines: list[str], domains: list[Domain]) -> l
     return found
 
 
+def _evidence_bodies(evidence_lines: list[str], label: str) -> list[str]:
+    """Whitespace-normalised text of the evidence lines that cite ``label``."""
+    prefix = f"- {label}: "
+    return [" ".join(line[len(prefix):].split()) for line in evidence_lines if line.startswith(prefix)]
+
+
 def _attachment_evidence_lines(query: str, evidence_lines: list[str], domains: list[Domain]) -> list[str]:
     """Dereference the attachments of the top evidence emails into evidence lines.
 
-    The runtime half of the attachment pointer design: attachment content is
-    NEVER embedded in the vector index. For the emails an answer is being built
-    from, the attachments of the first few are opened, extracted with the same
+    Readable document attachments are also indexed as part of their email; this
+    runtime read adds the most query-relevant passage of each attachment of the
+    first few evidence emails (and covers images, which are not indexed),
+    skipping one whose passage the evidence already holds. Extracted with the same
     readers and extraction cache as the rest of the corpus, trimmed to the
     query-relevant passage, and labelled with their parent email so they cite as
     that email. A passage is kept only if it passes the same query-support gate
@@ -296,6 +301,11 @@ def _attachment_evidence_lines(query: str, evidence_lines: list[str], domains: l
                 if os.path.normcase(os.path.abspath(str(doc.metadata.get("file_path") or ""))) == target
             ).strip()
             if not text or is_low_information_text(text):
+                continue
+            # Attachment text is also indexed with its email; when a passage of
+            # this very attachment is already in the evidence, do not add it again.
+            flat = " ".join(text.split())
+            if any(len(body) >= 40 and body in flat for body in _evidence_bodies(evidence_lines, label)):
                 continue
             snippet = _query_focused_snippet(text, terms, anchors, require_value, max_chars=snippet_chars)
             if _query_evidence_is_supported(snippet, terms, anchors, require_value):

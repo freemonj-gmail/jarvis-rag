@@ -2,6 +2,7 @@
 """
 
 import html as html_lib
+import json
 import os
 import re
 
@@ -184,3 +185,90 @@ def staged_email_attachments(staged_path: str) -> list[tuple[str, str]]:
             used.add(path)
             found.append((os.path.basename(path), path))
     return found
+
+
+# Largest attachment read, at index time or answer time.
+ATTACHMENT_MAX_BYTES = 25_000_000
+
+_EMAIL_HEADER_KEYS = ("file_path", "file_name", "email_from", "email_to", "email_cc", "email_date", "email_subject")
+
+
+def _declares_attachment(path: str) -> bool:
+    """Cheap pre-check before a full MIME parse: does the message name an attachment part?"""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return False
+    return re.search(rb"content-disposition:\s*attachment", data, re.IGNORECASE) is not None
+
+
+def mail_attachment_documents(email_documents, inventory_path: str, file_extractor, cache_dir: str,
+                              extensions) -> list[Document]:
+    """The readable attachments of staged emails, as extra Documents of their email.
+
+    Each attachment's text is attributed to its parent message (same file_path
+    and headers), so the mail index searches it as part of that email and an
+    answer cites the email. Only file types with a document reader are read;
+    images are left to answer time. Which attachments each email has is kept in a
+    small inventory beside the index, so only new or changed emails are parsed."""
+    from jarvisrag.extraction.extractors import load_documents_with_cache
+    from jarvisrag.text.textproc import is_low_information_text
+
+    emails: dict[str, dict] = {}
+    for document in email_documents:
+        metadata = document.metadata or {}
+        path = str(metadata.get("file_path") or "")
+        if path.lower().endswith(".emlx") and not metadata.get("is_file_list") and path not in emails:
+            emails[path] = {key: metadata[key] for key in _EMAIL_HEADER_KEYS if metadata.get(key)}
+
+    try:
+        with open(inventory_path, encoding="utf-8") as handle:
+            inventory = json.load(handle)
+    except (OSError, ValueError):
+        inventory = {}
+    updated: dict[str, dict] = {}
+    for path in emails:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        key = [stat.st_mtime_ns, stat.st_size]
+        entry = inventory.get(path)
+        if not entry or entry.get("stat") != key:
+            attachments = [
+                [name, attached] for name, attached in
+                (staged_email_attachments(path) if _declares_attachment(path) else [])
+                if os.path.splitext(attached)[1].lower() in extensions
+            ]
+            entry = {"stat": key, "attachments": attachments}
+        updated[path] = entry
+    if updated != inventory:
+        os.makedirs(os.path.dirname(inventory_path) or ".", exist_ok=True)
+        temporary = inventory_path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(updated, handle)
+        os.replace(temporary, inventory_path)
+
+    documents: list[Document] = []
+    for path, entry in updated.items():
+        for name, attached in entry["attachments"]:
+            ext = os.path.splitext(attached)[1].lower()
+            try:
+                if os.path.getsize(attached) > ATTACHMENT_MAX_BYTES:
+                    continue
+                extracted = load_documents_with_cache(
+                    input_dir=os.path.dirname(attached), required_exts=[ext],
+                    file_extractor=file_extractor, cache_dir=cache_dir, recursive=False,
+                )
+            except Exception as exc:  # noqa: BLE001 - one unreadable attachment never blocks the index
+                logger.warning(f"Attachment extraction failed ({type(exc).__name__}); skipping.")
+                continue
+            target = os.path.normcase(os.path.abspath(attached))
+            text = "\n".join(
+                str(doc.text or "") for doc in extracted
+                if os.path.normcase(os.path.abspath(str(doc.metadata.get("file_path") or ""))) == target
+            ).strip()
+            if text and not is_low_information_text(text):
+                documents.append(Document(text=text, metadata={**emails[path], "attachment_name": name}))
+    return documents

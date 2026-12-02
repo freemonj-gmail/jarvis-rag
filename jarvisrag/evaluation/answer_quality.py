@@ -18,11 +18,13 @@ ground truth can stay local and untracked.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from statistics import mean, median
 from typing import Any, Callable, Iterable
 
+from jarvisrag.common.numbers import NUMBER_PATTERN, number_value
 from jarvisrag.evaluation.retrieval import _normalized, _percentile
 
 
@@ -163,16 +165,47 @@ class _Grade:
     refused: bool
 
 
-def _grade(case: AnswerCase, answer: str, is_refusal: Callable[[str], bool]) -> _Grade:
+_AMOUNT_ONLY_RE = re.compile(r"^\s*(\$)?\s*(" + NUMBER_PATTERN + r")\s*$")
+
+
+def _amount_values(answer: str) -> tuple[set, set]:
+    """Numeric values in an answer: (all numbers, numbers written as dollar amounts)."""
+    plain = {number_value(m.group(2)) for m in re.finditer(r"(\$)?\s*(" + NUMBER_PATTERN + r")", answer)}
+    dollars = {number_value(m.group(1)) for m in re.finditer(r"\$\s*(" + NUMBER_PATTERN + r")", answer)}
+    return plain, dollars
+
+
+def _form_present(form: str, normalized: str, amounts: tuple[set, set]) -> bool:
+    """A required form is present verbatim, or -- when the form is only an amount
+    ("$25.00", "1,500") -- the answer states the same value ("$25", "1500")."""
+    if _normalized(form) in normalized:
+        return True
+    match = _AMOUNT_ONLY_RE.match(form)
+    if not match:
+        return False
+    value = number_value(match.group(2))
+    return value in (amounts[1] if match.group(1) else amounts[0])
+
+
+def _grade(
+    case: AnswerCase, answer: str, is_refusal: Callable[[str], bool], reference_files: tuple[str, ...] = ()
+) -> _Grade:
     normalized = _normalized(answer)
+    amounts = _amount_values(answer)
     satisfied = sum(
         1
         for group in case.must_include
-        if any(_normalized(form) in normalized for form in group)
+        if any(_form_present(form, normalized, amounts) for form in group)
     )
     forbidden = sum(1 for claim in case.must_not_include if _normalized(claim) in normalized)
-    # Lenient citation: the source may appear inline or in the references block.
-    cited = sum(1 for source in case.must_cite if _normalized(_basename(source)) in normalized)
+    # Lenient citation: the source may be named inline, or be among the files
+    # behind the References shown with the answer (an email is listed there by
+    # subject, sender and date, so its file name never appears in the text).
+    referenced = {_normalized(_basename(name)) for name in reference_files}
+    cited = sum(
+        1 for source in case.must_cite
+        if _normalized(_basename(source)) in normalized or _normalized(_basename(source)) in referenced
+    )
     return _Grade(
         satisfied_groups=satisfied,
         forbidden_hits=forbidden,
@@ -195,7 +228,7 @@ def _case_passed(case: AnswerCase, grade: _Grade) -> bool:
 
 # An answer callable returns the response text, or a dict describing the turn:
 #   {"answer": str, "evidence": [str, ...], "spoken": str,
-#    "continued": bool, "asked_clarification": bool}
+#    "continued": bool, "asked_clarification": bool, "reference_files": [str, ...]}
 # Every key but "answer" is optional; a metric is reported only when its input
 # was supplied, so a text-only callable keeps the original report.
 AnswerResult = Any
@@ -272,7 +305,7 @@ def evaluate_answers(
             fields = {"answer": ""}
             error = type(exc).__name__
         answer = fields["answer"]
-        grade = _grade(case, answer, refusal_check)
+        grade = _grade(case, answer, refusal_check, tuple(fields.get("reference_files") or ()))
         run: dict[str, Any] = {
             "case": case,
             "passed": _case_passed(case, grade) and error is None,

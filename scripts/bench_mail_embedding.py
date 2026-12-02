@@ -50,6 +50,15 @@ class AlignedTokenizer:
 
 
 def load_sample(corpus_dir: Path, cache_dir: Path, count: int, seed: int):
+    sources = sorted(corpus_dir.glob("*.emlx"))
+    if count < 1 or len(sources) < count:
+        raise ValueError("Sample size must be positive and no larger than the staged corpus.")
+    selected = sorted(random.Random(seed).sample(sources, count))
+    return load_cached_messages(selected, cache_dir), len(sources)
+
+
+def load_cached_messages(selected: list[Path], cache_dir: Path):
+    """Documents for staged messages, read only from a fresh extraction cache."""
     from jarvisrag.extraction.cache import (
         EXTRACTION_CACHE_VERSION,
         _deserialize_documents_from_cache,
@@ -57,10 +66,6 @@ def load_sample(corpus_dir: Path, cache_dir: Path, count: int, seed: int):
         _extraction_mode_signature,
     )
 
-    sources = sorted(corpus_dir.glob("*.emlx"))
-    if count < 1 or len(sources) < count:
-        raise ValueError("Sample size must be positive and no larger than the staged corpus.")
-    selected = sorted(random.Random(seed).sample(sources, count))
     mode = _extraction_mode_signature()
     documents = []
     for source in selected:
@@ -76,7 +81,7 @@ def load_sample(corpus_dir: Path, cache_dir: Path, count: int, seed: int):
         ):
             raise ValueError("Sample contains a stale cache entry; no extraction was attempted.")
         documents.extend(_deserialize_documents_from_cache(cached.get("documents") or []))
-    return documents, len(sources)
+    return documents
 
 
 def prepare_batches(documents, docs_per_batch: int):

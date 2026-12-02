@@ -134,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             "spoken": _spoken_response_text(answer, _evidence_source_labels(evidence)),
             "asked_clarification": bool(turn.get("awaiting_clarification")),
             "continued": str(turn.get("effective_query") or query).strip() != query.strip(),
+            "reference_files": list(turn.get("reference_files") or []),
         }
         return result, turn
 

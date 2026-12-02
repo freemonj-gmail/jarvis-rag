@@ -620,6 +620,20 @@ def _prepare_retrieval_query(user_query: str) -> str:
 
 
 def _retrieval_query_variants(user_query: str) -> list[str]:
+    """Search phrasings for a turn. A follow-up merged with the turns it continues
+    also searches with its latest message alone, listed first: a new question asked
+    in the same conversation needs its own evidence, which the merged text (led by
+    the earlier question) can rank out of reach. Every phrasing's results are
+    fused, so a terse follow-up still gets the merged context's evidence."""
+    variants = _single_turn_query_variants(user_query)
+    latest = _latest_user_turn(user_query)
+    if "\n" in str(user_query or "").strip() and latest:
+        latest_variants = _single_turn_query_variants(latest)
+        variants = latest_variants + [v for v in variants if v not in latest_variants]
+    return variants
+
+
+def _single_turn_query_variants(user_query: str) -> list[str]:
     terms = _query_terms(user_query)
     anchor_terms = _query_anchor_terms(user_query, terms)
     topic_terms = _query_topic_terms(terms, anchor_terms)

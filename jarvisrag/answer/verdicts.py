@@ -108,6 +108,19 @@ _COMPLETENESS_PROMPT = (
 )
 
 
+def _question_for_judging(user_query: str) -> str:
+    """A follow-up merged with earlier turns, shown with the earlier turns marked
+    as context and the latest message marked as the one to judge. Given the turns
+    as one block, the judge measured 9/18 on follow-ups (a correct answer to the
+    latest message was called partial for not answering the earlier ones); with
+    the turns marked, 18/18. A single question is passed through unchanged."""
+    lines = [line.strip() for line in str(user_query or "").splitlines() if line.strip()]
+    if len(lines) < 2:
+        return str(user_query or "")
+    return ("Earlier messages (context only): " + " | ".join(lines[:-1])
+            + "\nLatest message (judge this): " + lines[-1])
+
+
 def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -> str:
     """Whether an answer actually supplies what the question asked for.
 
@@ -120,7 +133,7 @@ def _answer_completeness(user_query: str, response_text: str, llm_client: Any) -
     same as before the check existed."""
     if not (response_text or "").strip() or _response_is_dismissive(response_text):
         return ANSWER_UNANSWERED
-    prompt = _COMPLETENESS_PROMPT.format(question=user_query, answer=response_text)
+    prompt = _COMPLETENESS_PROMPT.format(question=_question_for_judging(user_query), answer=response_text)
     try:
         with Spinner("Checking the answer"):
             response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])

@@ -74,6 +74,26 @@ def run_tests() -> None:
     assert detail["pass_rate"] == 0.0
     print("- missing citation fails the case")
 
+    # A source listed in the answer's References (an email shown by subject, not
+    # file name) counts as cited, the way the user sees it.
+    referenced = evaluate_answers(
+        cases[:1],
+        lambda query: {"answer": uncited[query], "reference_files": ["example-cv.docx"]},
+    )
+    assert referenced["metrics"]["citation_hit_rate"] == 1.0, referenced["metrics"]
+    assert referenced["metrics"]["case_pass_rate"] == 1.0, referenced["metrics"]
+    print("- a source behind the References counts as cited")
+
+    # An amount is matched by value: "$25" states "$25.00"; "$ 140.50" is "$140.50".
+    amount_case = AnswerCase(case_id="fee", query="What was the fee?", must_include=(("$25.00",), ("$ 140.50",)))
+    by_value = evaluate_answers([amount_case], lambda query: "The fee was $25 cash and the service cost $140.50.")
+    assert by_value["metrics"]["fact_group_coverage"] == 1.0, by_value["metrics"]
+    # ...but a bare number elsewhere does not stand in for a dollar amount.
+    not_money = evaluate_answers([AnswerCase(case_id="fee2", query="q", must_include=(("$25.00",),))],
+                                 lambda query: "Allow 25 days for delivery.")
+    assert not_money["metrics"]["fact_group_coverage"] == 0.0, not_money["metrics"]
+    print("- amounts are matched by value")
+
     # Refusals are graded by the pipeline's own notion of a dismissive answer.
     refusal_report = evaluate_answers(
         [cases[1]],

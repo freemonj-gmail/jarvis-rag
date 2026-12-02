@@ -54,6 +54,45 @@ def tearDownModule():
     _ACCOUNT_SCOPE.stop()
 
 
+class DomainCollectionTests(unittest.TestCase):
+    """Each storage folder's domain indexes live in collections of their own, so
+    an evaluation or test run can never replace the vectors the main docstore uses."""
+
+    def test_default_storage_keeps_its_collection_names(self):
+        from jarvisrag.answer import bootstrap
+        from jarvisrag.config import STORAGE_DIR
+
+        self.assertEqual(bootstrap._domain_collection_name("fedbenefits", STORAGE_DIR), "jarvis_domain_fedbenefits")
+        self.assertEqual(bootstrap._domain_collection_name("mail", STORAGE_DIR), "jarvis_domain_mail")
+
+    def test_other_storage_folders_get_their_own_collections(self):
+        from jarvisrag.answer import bootstrap
+
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            names = {bootstrap._domain_collection_name("fedbenefits", folder) for folder in (first, second)}
+            self.assertEqual(len(names), 2)
+            self.assertNotIn("jarvis_domain_fedbenefits", names)
+            # Same folder, same collection, so a later run reloads instead of rebuilding.
+            self.assertIn(bootstrap._domain_collection_name("fedbenefits", first), names)
+            for name in names:
+                self.assertRegex(name, r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    def test_domains_built_under_another_folder_use_its_collections(self):
+        from jarvisrag.answer import bootstrap
+
+        with tempfile.TemporaryDirectory() as corpus, tempfile.TemporaryDirectory() as persist:
+            reference = DocSet(name="reference", corpus_dir=corpus, match_any=["reference"])
+            with patch.object(bootstrap, "PERSIST_DIR", persist), \
+                    patch.object(bootstrap, "load_document_sources", return_value=[reference]), \
+                    patch.object(bootstrap, "_load_corpus_documents", return_value=[Document(text="Synthetic reference content.")]), \
+                    patch.object(bootstrap, "_build_index", return_value=(Mock(), Mock(), "query", "milvus")) as build, \
+                    patch.object(bootstrap, "build_hybrid_retriever", return_value=Mock()):
+                bootstrap._build_domains(Mock(), Mock())
+            self.assertNotEqual(build.call_args.kwargs["collection_name"], "jarvis_domain_reference")
+            self.assertEqual(build.call_args.kwargs["collection_name"],
+                             bootstrap._domain_collection_name("reference", persist))
+
+
 class MailStartupTests(unittest.TestCase):
     def test_unbuilt_mail_index_never_starts_a_long_build_on_launch(self):
         from jarvisrag.answer import bootstrap
@@ -95,10 +134,11 @@ class MailStartupTests(unittest.TestCase):
     def test_only_mail_sets_request_owned_indexing(self):
         from jarvisrag.answer import bootstrap
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as persist:
             mail = DocSet(name="mail", corpus_dir=directory, type="mail", match_any=["email"])
             general = DocSet(name="reference", corpus_dir=directory, match_any=["reference"])
-            with patch.object(bootstrap, "load_document_sources", return_value=[mail, general]), \
+            with patch.object(bootstrap, "PERSIST_DIR", persist), \
+                    patch.object(bootstrap, "load_document_sources", return_value=[mail, general]), \
                     patch.object(bootstrap, "_load_corpus_documents", return_value=[Document(text="Synthetic reference content.")]), \
                     patch.object(bootstrap, "_build_index", return_value=(Mock(), Mock(), "query", "milvus")) as build, \
                     patch.object(bootstrap, "build_hybrid_retriever", return_value=Mock()), \
@@ -1174,9 +1214,10 @@ def _write_attachment_emlx(path: str, message_id: str, parts: list[tuple[str, st
 
 
 class EmailAttachmentPointerTests(unittest.TestCase):
-    """Attachments are never indexed. Mail refresh mirrors Apple Mail's external
-    attachment files beside the corpus, the staged .emlx's MIME headers act as
-    the pointer, and an attachment is extracted only when an answer needs it."""
+    """Mail refresh mirrors Apple Mail's external attachment files beside the
+    corpus and the staged .emlx's MIME headers act as the pointer. At answer time
+    the top evidence emails' attachments are read for their relevant passage
+    (readable document types are also indexed with their email)."""
 
     def setUp(self):
         self.work = tempfile.TemporaryDirectory(prefix="jarvis_attach_")
@@ -1271,6 +1312,74 @@ class EmailAttachmentPointerTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             lines = answer_domains._attachment_evidence_lines("Which city hosts the annual gardening festival?", evidence, [domain])
         self.assertEqual(lines, [])
+
+
+class MailAttachmentIndexingTests(unittest.TestCase):
+    """Readable document attachments are indexed as part of their email, so a
+    question can find an answer that only an attachment holds."""
+
+    AGREEMENT = (b"Vehicle order agreement. Total price of the vehicle including options, "
+                 b"fees and taxes: 41,875 dollars. Delivery expected in November.")
+
+    def setUp(self):
+        import jarvisrag.answer.bootstrap as boot
+
+        self.boot = boot
+        self.work = tempfile.TemporaryDirectory(prefix="jarvis_attach_index_")
+        self.addCleanup(self.work.cleanup)
+        self.corpus = os.path.join(self.work.name, "corpus")
+        self.staged = os.path.join(self.corpus, "a" * 24 + ".emlx")
+        _write_attachment_emlx(self.staged, "<order@example.com>", [
+            ("agreement.txt", "text/plain", self.AGREEMENT, "attachment"),
+            ("photo.png", "image/png", b"\x89PNG", "attachment"),
+        ])
+        self.email = Document(text="Thank you for your order.", metadata={
+            "file_path": self.staged, "file_name": os.path.basename(self.staged),
+            "email_subject": "Thank You for Your Order", "email_from": "orders@example.com",
+        })
+        self.inventory = os.path.join(self.work.name, "persist", "attachment_inventory.json")
+        self.cache = os.path.join(self.work.name, "cache")
+
+    def _index(self):
+        from jarvisrag.extraction.mail import mail_attachment_documents
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return mail_attachment_documents([self.email], self.inventory, self.boot.file_extractor,
+                                             self.cache, self.boot.MAIL_ATTACHMENT_EXTENSIONS)
+
+    def test_attachment_text_becomes_part_of_its_email(self):
+        docs = self._index()
+        self.assertEqual(len(docs), 1)  # the image is left to answer time
+        self.assertIn("41,875", docs[0].text)
+        self.assertEqual(docs[0].metadata["file_path"], self.staged)
+        self.assertEqual(docs[0].metadata["email_subject"], "Thank You for Your Order")
+        self.assertEqual(docs[0].metadata["attachment_name"], "agreement.txt")
+
+    def test_only_new_or_changed_emails_are_parsed_again(self):
+        from jarvisrag.extraction import mail as mail_extraction
+
+        self.assertEqual(len(self._index()), 1)
+        with patch.object(mail_extraction, "staged_email_attachments",
+                          side_effect=AssertionError("re-parsed an unchanged email")):
+            self.assertEqual(len(self._index()), 1)
+        os.utime(self.staged, ns=(1, 1))
+        with patch.object(mail_extraction, "staged_email_attachments", return_value=[]) as parse:
+            self.assertEqual(self._index(), [])
+        parse.assert_called_once()
+
+    def test_answer_time_reading_skips_a_passage_the_evidence_already_holds(self):
+        from jarvisrag.answer import domains as answer_domains
+
+        domain = Domain(name="mail", corpus_dir=os.path.abspath(self.corpus))
+        stem = os.path.basename(self.staged)[: -len(".emlx")]
+        indexed = f"- {stem}.emlx: " + self.AGREEMENT.decode()
+        with patch.object(self.boot, "EXTRACTION_CACHE_DIR", self.cache), contextlib.redirect_stdout(io.StringIO()):
+            lines = answer_domains._attachment_evidence_lines(
+                "What was the total price of the vehicle?", [indexed], [domain])
+            fresh = answer_domains._attachment_evidence_lines(
+                "What was the total price of the vehicle?", [f"- {stem}.emlx: Thank you for your order."], [domain])
+        self.assertEqual(lines, [])
+        self.assertTrue(any("41,875" in line for line in fresh))
 
 
 if __name__ == "__main__":

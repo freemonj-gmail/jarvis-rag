@@ -8,6 +8,7 @@ the hybrid retriever, and attach a TTS manager — then returns a ready-to-use
 no longer triggers model loads or indexing as a side effect.
 """
 
+import hashlib
 import os
 
 # Let unsupported MPS ops fall back to CPU instead of erroring. torch reads this
@@ -41,6 +42,7 @@ from jarvisrag.extraction.indexing import (
     group_documents_by_source_windows,
 )
 from jarvisrag.extraction.persistence import build_or_load_persistent_index
+from jarvisrag.extraction.mail import mail_attachment_documents
 from jarvisrag.retrieval import build_hybrid_retriever
 from jarvisrag.iotools import Spinner, _is_port_open
 from jarvisrag.mcp.registry import load_mcp_registry
@@ -62,6 +64,8 @@ DOCUMENT_EXTENSIONS = [
     ".html", ".htm", ".mhtml", ".mht", ".emlx",
 ]
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".tiff", ".bmp", ".gif"]
+# Attachment types indexed with their email: every document type except mail itself.
+MAIL_ATTACHMENT_EXTENSIONS = tuple(ext for ext in DOCUMENT_EXTENSIONS if ext != ".emlx")
 
 
 def _build_llm() -> Ollama:
@@ -493,6 +497,22 @@ def _partition_home_files(input_dir: str, indexed_docs: list) -> tuple[list[str]
     return indexed, excluded
 
 
+def _domain_collection_name(name: str, persist_dir: str | None = None) -> str:
+    """Milvus collection for a domain corpus persisted under ``persist_dir``.
+
+    A domain's docstore lives in its storage folder, so its vectors must too: two
+    folders sharing one collection would each rebuild it with node IDs the other's
+    docstore does not have. The default storage folder keeps the original names;
+    any other folder (evaluations, tests) gets collections of its own."""
+    safe = "".join(c if c.isalnum() else "_" for c in name)
+    folder_path = os.path.realpath(persist_dir or PERSIST_DIR)
+    if folder_path == os.path.realpath(STORAGE_DIR):
+        return f"jarvis_domain_{safe}"
+    folder = "".join(c if c.isalnum() else "_" for c in os.path.basename(folder_path))[:40]
+    digest = hashlib.sha1(folder_path.encode("utf-8")).hexdigest()[:8]
+    return f"jarvis_domain_{safe}_{folder}_{digest}"
+
+
 def _build_domains(embed_model, llm) -> list[Domain]:
     """Build gated, SEPARATE retrievers for volatile domain corpora (e.g.
     federal-benefits PDFs) declared in document_sources.json.
@@ -519,7 +539,7 @@ def _build_domains(embed_model, llm) -> list[Domain]:
         # on later startups instead of re-embedding.
         safe = "".join(c if c.isalnum() else "_" for c in doc_set.name)
         domain_persist = os.path.join(PERSIST_DIR, "domains", safe)
-        domain_collection = f"jarvis_domain_{safe}"
+        domain_collection = _domain_collection_name(doc_set.name)
         # A first mail build takes hours, so never start one as a side effect of
         # launching; once the checkpoint exists later startups reload it warm.
         if (doc_set.type == "mail"
@@ -532,6 +552,13 @@ def _build_domains(embed_model, llm) -> list[Domain]:
             continue
         try:
             docs = _load_corpus_documents(doc_set.corpus_dir)
+            if doc_set.type == "mail" and docs:
+                # Attachment text is searched as part of its email.
+                with Spinner("Reading mail attachments"):
+                    docs.extend(mail_attachment_documents(
+                        docs, os.path.join(domain_persist, "attachment_inventory.json"),
+                        file_extractor, EXTRACTION_CACHE_DIR, MAIL_ATTACHMENT_EXTENSIONS,
+                    ))
         except Exception as exc:
             # Class only: the exception text can embed the document that failed.
             print(f"[jarvis] Domain corpus '{doc_set.name}': load failed ({type(exc).__name__}); skipping.")

@@ -677,16 +677,20 @@ an included location is kept. Leaving `JARVIS_MAIL_ACCOUNTS` unset indexes every
 account. Narrowing either filter prunes the now-out-of-scope staged copies on the
 next refresh; the originals in Mail are never touched.
 
-Attachments are never indexed. Apple Mail stores most attachment files outside
-the message, so refresh also mirrors each staged message's attachment files into
-a sibling `<corpus_dir>_attachments/` directory, as APFS clones where possible, so
-the mirror takes almost no extra disk. The staged message's MIME headers act as
-the pointer. When an answer is built from mail, the attachments of the top few
-evidence emails are extracted with the normal readers and cached on disk. A
-passage joins the evidence only if it passes the same relevance check as every
-retrieved chunk, and it cites its parent email. Reading attachments needs no Full
-Disk Access at answer time. Attachments Mail never downloaded to this Mac cannot
-be read.
+Apple Mail stores most attachment files outside the message, so refresh also
+mirrors each staged message's attachment files into a sibling
+`<corpus_dir>_attachments/` directory, as APFS clones where possible, so the mirror
+takes almost no extra disk. The staged message's MIME headers act as the pointer.
+Readable document attachments (PDF, Word, Excel, PowerPoint, HTML, RTF, text, CSV)
+are indexed as part of their email, so a question can find an answer that only an
+attachment holds, and the answer cites the email. A small inventory beside the
+mail index records each email's attachments, so only new or changed emails are
+re-checked. When an answer is built from mail, the attachments of the top few
+evidence emails are also read for their most relevant passage (this covers images,
+which are not indexed); a passage joins the evidence only if it passes the same
+relevance check as every retrieved chunk and is not already there. Reading
+attachments needs no Full Disk Access. Attachments Mail never downloaded to this
+Mac cannot be read.
 
 Run refresh before indexing, not concurrently. The first build of a mail domain
 index runs only on a launch with `JARVIS_BUILD_MAIL_INDEX=1` (it takes hours and

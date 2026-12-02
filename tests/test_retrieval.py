@@ -253,6 +253,19 @@ class QueryLexiconTests(unittest.TestCase):
             words = variant.lower().split()
             self.assertEqual(len(words), len(set(words)), variant)
 
+    def test_a_merged_follow_up_also_searches_with_its_latest_message(self):
+        # A new question asked in the same conversation must find its own
+        # evidence; the merged text alone is led by the earlier question.
+        from jarvisrag.text.query import _retrieval_query_variants
+
+        merged = "What was the total price of the lamp?\nWhen was the lamp delivered?"
+        variants = _retrieval_query_variants(merged)
+        self.assertIn("When was the lamp delivered?", variants)
+        self.assertNotIn("price", variants[0].lower())
+        self.assertTrue(any("price" in v.lower() for v in variants))
+        single = "When was the lamp delivered?"
+        self.assertEqual(_retrieval_query_variants(single), _retrieval_query_variants(single + "\n"))
+
 
 class HomeReserveSemanticOrderTests(unittest.TestCase):
     """The reserved launch-folder slots go to the chunks closest in meaning to the
