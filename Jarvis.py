@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             except KeyboardInterrupt:
                 print("\n[Jarvis] Input cancelled. Ready for another question.")
                 continue
+            if not user_query.strip():
+                continue
             if user_query.strip().lower() in ["exit", "quit"]:
                 print("Goodbye!")
                 runtime.tts.say_goodbye()

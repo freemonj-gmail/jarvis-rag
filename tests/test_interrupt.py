@@ -90,6 +90,34 @@ def run_tests() -> None:
     assert input_prompts == ["\n\nYou: "] * 2
     assert input_runtime.tts.cleanup_calls == 1
 
+    blank_runtime = RuntimeStub()
+    blank_inputs = iter(("", "   ", "\n\t\n", "real question", "exit"))
+    blank_prompts: list[str] = []
+    handled: list[str] = []
+
+    def read_blank(prompt: str) -> str:
+        blank_prompts.append(prompt)
+        return next(blank_inputs)
+
+    def record_query(
+        query: str,
+        _runtime: object,
+        _prior_turn: dict[str, object],
+    ) -> dict[str, object]:
+        handled.append(query)
+        return {"user_query": query}
+
+    with (
+        patch.object(Jarvis, "build", return_value=blank_runtime),
+        patch.object(Jarvis, "read_user_query", side_effect=read_blank),
+        patch.object(Jarvis, "handle_query", side_effect=record_query),
+        redirect_stdout(io.StringIO()),
+    ):
+        assert Jarvis.main([]) == 0
+
+    assert handled == ["real question"], "blank input must re-prompt, not be answered"
+    assert blank_prompts == ["\n\nYou: "] * 5
+
     spinner_output = io.StringIO()
     try:
         with Spinner("Synthesizing", stream=spinner_output):
