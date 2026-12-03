@@ -177,8 +177,13 @@ def load_documents_with_cache(
     file_extractor: Dict[str, Any],
     cache_dir: str,
     recursive: bool = True,
+    quiet_when_cached: bool = False,
 ) -> List[Document]:
     """Extract documents from a directory with per-file (path, mtime, size) caching.
+
+    ``quiet_when_cached`` drops the summary line when every file came from the
+    cache, for callers that read one file at a time (email attachments), where a
+    line per file only adds noise; extraction and failures are still reported.
 
     On cache hit, the original Documents are restored from disk without
     re-running OCR / PDF parsing. On miss or stale (mtime or size changed),
@@ -292,6 +297,8 @@ def load_documents_with_cache(
         except Exception as exc:
             print(f"[jarvis] Could not write extraction cache for {file_path}: {exc}")
 
+    if quiet_when_cached and not cache_misses and not extract_failures:
+        return all_docs
     print(
         f"[jarvis] Extraction cache: {cache_hits} hit, {cache_misses} miss"
         + (f", {extract_failures} failed" if extract_failures else "")

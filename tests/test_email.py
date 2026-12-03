@@ -934,6 +934,18 @@ class MailCitationTests(unittest.TestCase):
         self.assertEqual(references, ["Email (no subject) from a@example.com"])
         self.assertIn("abc123.emlx", superseded)
 
+    def test_printed_answer_drops_a_citation_of_the_email_label_with_or_without_extension(self):
+        from jarvisrag.answer.display import _format_response_for_display
+
+        label = "0f1e2d3c4b5a69788796a5b4.emlx"
+        answer = ("The total was $1,200 (0f1e2d3c4b5a69788796a5b4) and the order was placed on 3/4/2025 "
+                  "(0f1e2d3c4b5a69788796a5b4.emlx). The rule is in section 24 (irc).")
+        shown = _format_response_for_display(answer, None, ['Email: "Order" from shop@example.com'], {label})
+        body = shown.split("\n\nReferences:")[0]
+        self.assertNotIn("0f1e2d3c", body)
+        self.assertIn("The total was $1,200 and the order was placed on 3/4/2025.", body)
+        self.assertIn("(irc)", body)  # citations of other sources are untouched
+
     def test_only_delivered_evidence_is_cited(self):
         from jarvisrag.answer import pipeline as answer_module
 
@@ -1354,6 +1366,20 @@ class MailAttachmentIndexingTests(unittest.TestCase):
         self.assertEqual(docs[0].metadata["file_path"], self.staged)
         self.assertEqual(docs[0].metadata["email_subject"], "Thank You for Your Order")
         self.assertEqual(docs[0].metadata["attachment_name"], "agreement.txt")
+
+    def test_attachments_read_from_the_cache_print_nothing(self):
+        from jarvisrag.extraction.mail import mail_attachment_documents
+
+        def run():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                mail_attachment_documents([self.email], self.inventory, self.boot.file_extractor,
+                                          self.cache, self.boot.MAIL_ATTACHMENT_EXTENSIONS)
+            return out.getvalue()
+
+        self.assertIn("Extraction cache: 0 hit, 1 miss", run())  # first read extracts and says so
+        os.remove(self.inventory)  # re-read every attachment, now from the cache
+        self.assertNotIn("Extraction cache", run())
 
     def test_only_new_or_changed_emails_are_parsed_again(self):
         from jarvisrag.extraction import mail as mail_extraction

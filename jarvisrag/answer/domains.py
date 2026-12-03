@@ -290,6 +290,7 @@ def _attachment_evidence_lines(query: str, evidence_lines: list[str], domains: l
                     file_extractor=file_extractor,
                     cache_dir=EXTRACTION_CACHE_DIR,
                     recursive=False,
+                    quiet_when_cached=True,
                 )
             except Exception as exc:  # noqa: BLE001 - one bad attachment never breaks a turn
                 debug_print(f"[debug] Attachment extraction failed ({type(exc).__name__}); skipping.")

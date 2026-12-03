@@ -260,6 +260,7 @@ def mail_attachment_documents(email_documents, inventory_path: str, file_extract
                 extracted = load_documents_with_cache(
                     input_dir=os.path.dirname(attached), required_exts=[ext],
                     file_extractor=file_extractor, cache_dir=cache_dir, recursive=False,
+                    quiet_when_cached=True,
                 )
             except Exception as exc:  # noqa: BLE001 - one unreadable attachment never blocks the index
                 logger.warning(f"Attachment extraction failed ({type(exc).__name__}); skipping.")

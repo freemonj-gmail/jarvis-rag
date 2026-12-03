@@ -3,7 +3,13 @@
 
 import re
 
-from jarvisrag.speech import _INLINE_CITATION_RE, _SOURCE_REFERENCE_RE, _SPEECH_DOC_RUN_RE
+from jarvisrag.speech import (
+    _INLINE_CITATION_RE,
+    _SOURCE_REFERENCE_RE,
+    _SPEECH_DOC_RUN_RE,
+    _source_label_words,
+    _strip_label_citations,
+)
 
 
 def _extract_source_references(text: str) -> list[str]:
@@ -151,6 +157,12 @@ def _format_response_for_display(
         ]
     references = _ensure_reference_lines(references, ensure_references)
     display_body = _strip_citations_for_display(body) if body else ""
+    if drop_references and display_body:
+        # The References list these sources by subject/sender/date, so a
+        # citation the model wrote with their opaque label ("(49d4...)" for a
+        # staged email, with or without its extension) is dropped from the
+        # prose, the same rule speech applies to the evidence labels.
+        display_body = _strip_label_citations(display_body, _source_label_words(drop_references)).strip()
     all_refs = references + excluded_refs
     if not all_refs:
         return display_body
