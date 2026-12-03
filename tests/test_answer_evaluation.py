@@ -94,6 +94,26 @@ def run_tests() -> None:
     assert not_money["metrics"]["fact_group_coverage"] == 0.0, not_money["metrics"]
     print("- amounts are matched by value")
 
+    # A date is matched by value: "April 15th" states "04/15/2021" (years must agree
+    # only when both are written); a different day does not.
+    date_case = AnswerCase(case_id="start", query="When did it start?", must_include=(("04/15/2021",), ("JUNE 12",)))
+    dated = evaluate_answers([date_case], lambda query: "It started April 15th; the review is on Jun 12, 2022.")
+    assert dated["metrics"]["fact_group_coverage"] == 1.0, dated["metrics"]
+    for wrong in ("It started April 16th; review June 12.", "It started 04/15/2020; review June 12."):
+        assert evaluate_answers([date_case], lambda query, w=wrong: w)["metrics"]["fact_group_coverage"] == 0.5
+    print("- dates are matched by value")
+
+    # A referenced source whose evidence holds the required facts counts as cited,
+    # even when it is another copy than the one the case names.
+    copy_case = AnswerCase(case_id="bill", query="What was the payment?", must_include=(("$245.00",),),
+                           must_cite=("expected.emlx",))
+    def backed(evidence):
+        return evaluate_answers([copy_case], lambda query: {
+            "answer": "The payment was $245.00.", "reference_files": ["notice.emlx"], "evidence": evidence})
+    assert backed(['- notice.emlx: [Email: "Payment sent"] Payment of $245 was sent.'])["metrics"]["citation_hit_rate"] == 1.0
+    assert backed(["- notice.emlx: Payment scheduled.", "- other.emlx: Payment of $245."])["metrics"]["citation_hit_rate"] == 0.0
+    print("- a referenced copy holding the facts counts as cited")
+
     # Refusals are graded by the pipeline's own notion of a dismissive answer.
     refusal_report = evaluate_answers(
         [cases[1]],

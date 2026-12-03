@@ -17,6 +17,7 @@ ground truth can stay local and untracked.
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import time
@@ -206,11 +207,15 @@ def _amount_values(answer: str) -> tuple[set, set]:
     return plain, dollars
 
 
-def _form_present(form: str, normalized: str, amounts: tuple[set, set]) -> bool:
+def _form_present(form: str, normalized: str, amounts: tuple[set, set], dates: set | None = None) -> bool:
     """A required form is present verbatim, or -- when the form is only an amount
-    ("$25.00", "1,500") -- the answer states the same value ("$25", "1500")."""
+    ("$25.00", "1,500") or only a date ("04/15/2021", "June 12") -- the answer
+    states the same value ("$25", "1500", "April 15th")."""
     if _normalized(form) in normalized:
         return True
+    expected_date = _date_only(form)
+    if expected_date is not None:
+        return any(_same_date(expected_date, stated) for stated in (dates if dates is not None else set()))
     match = _AMOUNT_ONLY_RE.match(form)
     if not match:
         return False
@@ -218,24 +223,102 @@ def _form_present(form: str, normalized: str, amounts: tuple[set, set]) -> bool:
     return value in (amounts[1] if match.group(1) else amounts[0])
 
 
+_MONTH_NUMBERS = {name.lower(): number for number, name in enumerate(calendar.month_abbr) if name}
+
+
+_MONTH_NAME = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+
+
+_DATE_PATTERNS = (
+    # 04/15/2021, 4/15/21, 04/15 -- month first
+    (re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\b"), ("month", "day", "year")),
+    # April 15th, 2021 / Apr 15
+    (re.compile(r"\b" + _MONTH_NAME + r"\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?", re.IGNORECASE),
+     ("name", "day", "year")),
+    # 15 April 2021 / 15th of April
+    (re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH_NAME + r"(?:,?\s+(\d{4})\b)?", re.IGNORECASE),
+     ("day", "name", "year")),
+)
+
+
+def _dates_in(text: str) -> set[tuple[int, int, int | None]]:
+    """Calendar dates written in ``text`` as (month, day, year or None)."""
+    found = set()
+    for pattern, roles in _DATE_PATTERNS:
+        for match in pattern.finditer(text or ""):
+            parts = dict(zip(roles, match.groups()))
+            month = _MONTH_NUMBERS[parts["name"][:3].lower()] if "name" in parts else int(parts["month"])
+            day = int(parts["day"])
+            year = parts.get("year")
+            year_value = None if not year else int(year) + (2000 if len(year) == 2 else 0)
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                found.add((month, day, year_value))
+    return found
+
+
+def _date_only(form: str) -> tuple[int, int, int | None] | None:
+    """The date a required form consists of, or None when the form is more than a date."""
+    text = form.strip().rstrip(".")
+    for pattern, _ in _DATE_PATTERNS:
+        if pattern.fullmatch(text):
+            dates = _dates_in(text)
+            return next(iter(dates)) if len(dates) == 1 else None
+    return None
+
+
+def _same_date(expected: tuple, stated: tuple) -> bool:
+    """Same month and day; years must agree only when both are written."""
+    return expected[:2] == stated[:2] and (expected[2] is None or stated[2] is None or expected[2] == stated[2])
+
+
+_EVIDENCE_LABEL_RE = re.compile(r"^-\s*(.+?)(?:,\s*page\s*\d+)?:\s", re.IGNORECASE)
+
+
+def _referenced_evidence_holds_facts(
+    case: AnswerCase, evidence: tuple[str, ...], referenced: set[str]
+) -> bool:
+    """Whether one evidence passage from a source shown in the References holds
+    every required fact. An email often repeats in another message (a reminder,
+    a forward, a statement and its payment notice); an answer backed by such a
+    referenced copy is cited even when it is not the copy the case names."""
+    if not case.must_include or not referenced:
+        return False
+    for line in evidence:
+        match = _EVIDENCE_LABEL_RE.match(str(line))
+        if not match or _normalized(_basename(match.group(1).strip())) not in referenced:
+            continue
+        text = _normalized(line)
+        amounts, dates = _amount_values(line), _dates_in(line)
+        if all(any(_form_present(form, text, amounts, dates) for form in group) for group in case.must_include):
+            return True
+    return False
+
+
 def _grade(
-    case: AnswerCase, answer: str, is_refusal: Callable[[str], bool], reference_files: tuple[str, ...] = ()
+    case: AnswerCase,
+    answer: str,
+    is_refusal: Callable[[str], bool],
+    reference_files: tuple[str, ...] = (),
+    evidence: tuple[str, ...] = (),
 ) -> _Grade:
     normalized = _normalized(answer)
     amounts = _amount_values(answer)
+    dates = _dates_in(answer)
     satisfied = sum(
         1
         for group in case.must_include
-        if any(_form_present(form, normalized, amounts) for form in group)
+        if any(_form_present(form, normalized, amounts, dates) for form in group)
     )
     forbidden = sum(1 for claim in case.must_not_include if _normalized(claim) in normalized)
     # Lenient citation: the source may be named inline, or be among the files
     # behind the References shown with the answer (an email is listed there by
-    # subject, sender and date, so its file name never appears in the text).
+    # subject, sender and date, so its file name never appears in the text), or
+    # a referenced source's evidence may hold the same facts.
     referenced = {_normalized(_basename(name)) for name in reference_files}
+    backed = _referenced_evidence_holds_facts(case, evidence, referenced)
     cited = sum(
         1 for source in case.must_cite
-        if _normalized(_basename(source)) in normalized or _normalized(_basename(source)) in referenced
+        if _normalized(_basename(source)) in normalized or _normalized(_basename(source)) in referenced or backed
     )
     return _Grade(
         satisfied_groups=satisfied,
@@ -336,7 +419,10 @@ def evaluate_answers(
             fields = {"answer": ""}
             error = type(exc).__name__
         answer = fields["answer"]
-        grade = _grade(case, answer, refusal_check, tuple(fields.get("reference_files") or ()))
+        grade = _grade(
+            case, answer, refusal_check,
+            tuple(fields.get("reference_files") or ()), tuple(fields.get("evidence") or ()),
+        )
         run: dict[str, Any] = {
             "case": case,
             "passed": _case_passed(case, grade) and error is None,
