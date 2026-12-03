@@ -24,6 +24,7 @@ from jarvisrag.text.query import (
     _source_label_from_evidence_line,
 )
 from jarvisrag.answer.generation import _ANSWER_MAX_TOKENS, _hit_output_cap, _llm_output_budget
+from jarvisrag.answer.prompts import _distill_task, _evidence_prompt
 
 
 def _extractive_reasoning_answer_from_evidence(user_query: str, evidence_lines: list[str]) -> str:
@@ -139,26 +140,7 @@ def _distill_answer_from_evidence(
     if not evidence_lines:
         return ""
 
-    prompt = (
-        "You are extracting a direct answer from indexed document evidence. Follow ALL rules:\n"
-        "1. Use ONLY facts present in the Evidence section. No outside knowledge.\n"
-        "2. Pull the specific value(s), number(s), name(s), or short fact(s) that answer the question.\n"
-        "3. Be SUCCINCT: 1-3 sentences total. Do not list unrelated evidence lines.\n"
-        "4. Cite the source label in parentheses for every concrete fact.\n"
-        "5. The evidence may contain OCR artifacts. Treat 'S' immediately before digits as '$' "
-        "(e.g., 'S50.00' means '$50.00'). Treat obvious letter/digit confusions (l/I/1, O/0) "
-        "in the surrounding context as the digit when they appear inside a number.\n"
-        "6. When the question asks 'how much', 'what is the amount', 'what is the total', or similar, "
-        "any monetary value (with $, S followed by digits, USD, dollars, or labeled 'amount', "
-        "'charged', 'paid', 'donation', 'total', 'balance') near a relevant noun IS a valid answer. "
-        "Surface it.\n"
-        "7. Only reply with exactly NO_MATCH if the evidence contains no value of the requested kind "
-        "(e.g., no number at all when a number is requested). Do not say NO_MATCH just because the "
-        "phrasing is indirect.\n\n"
-        f"Question: {user_query}\n\n"
-        "Evidence:\n"
-        + "\n".join(evidence_lines)
-    )
+    prompt = _evidence_prompt(user_query, evidence_lines, _distill_task(user_query))
     def _call(p: str) -> str:
         try:
             with _llm_output_budget(llm_client, _ANSWER_MAX_TOKENS):
@@ -176,12 +158,12 @@ def _distill_answer_from_evidence(
         # (long prompt, transient decoding). Retry once with a tightened
         # prompt that keeps only the rules + question + top evidence lines.
         debug_print("[debug] Distillation returned empty response; retrying with tightened prompt.")
-        compact_prompt = (
+        compact_prompt = _evidence_prompt(
+            user_query,
+            evidence_lines[:6],
             "Answer ONLY from the evidence. Pull the specific value(s)/fact(s) that answer the question. "
             "Cite the source label in parentheses. Treat 'S' before digits as '$'. Reply NO_MATCH only if "
-            "no value of the requested kind exists in the evidence.\n\n"
-            f"Question: {user_query}\n\nEvidence:\n"
-            + "\n".join(evidence_lines[:6])
+            f"no value of the requested kind exists in the evidence.\n\nQuestion: {user_query}\n",
         )
         answer = _call(compact_prompt)
     if not answer:

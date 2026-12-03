@@ -775,6 +775,7 @@ jarvisrag/             # Umbrella package (organized by function)
     pipeline.py        #   handle_query: the question-to-answer pipeline, as named steps
     turn.py            #   Turn: one question's state as it moves through those steps
     synthesis.py       #   answer drafting, review-and-refine loop, authoring
+    prompts.py         #   evidence-first prompts (answer, review, distill) sharing one cached opening
     verdicts.py        #   model verdicts: non-answer, completeness, on-topic evidence, follow-up
     grounding.py       #   stated-figure check and the evidence reviewer
     fallbacks.py       #   extractive, distilled, and general-knowledge fallback answers

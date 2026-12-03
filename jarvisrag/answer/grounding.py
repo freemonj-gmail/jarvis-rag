@@ -14,6 +14,7 @@ from jarvisrag.common.numbers import canonical_number, NUMBER_PATTERN
 from jarvisrag.speech import _SOURCE_REFERENCE_RE
 from jarvisrag.text.query import _query_requests_reasoning, _query_requests_refinement
 from jarvisrag.answer.verdicts import _is_non_answer
+from jarvisrag.answer.prompts import _evidence_prompt, _review_task
 
 
 # Not inside a word or after a decimal point; the number itself is read by the
@@ -82,22 +83,7 @@ def _review_answer_against_evidence(
     else:
         support_rule = "Return PASS only if the answer addresses the requested subject, topic, and requested values/details.\n"
 
-    prompt = (
-        "You are a strict answer reviewer for a document-grounded assistant.\n"
-        "Decide whether the answer directly answers the user's question and is supported only by the evidence.\n"
-        "If the question contains prior turns plus a latest clarification, judge whether the answer addresses the latest clarification.\n"
-        f"{support_rule}"
-        "HARD RULE: Return FAIL if the answer introduces ANY concrete fact, number, date, name, rule, or definition that is NOT present in the evidence below, "
-        "even if it sounds plausible. Outside knowledge counts as hallucination here.\n"
-        "Return FAIL if the answer is generic, off-topic, mostly raw unrelated excerpts, or missing requested values/details that ARE in the evidence.\n"
-        "Respond with exactly two lines:\n"
-        "PASS or FAIL\n"
-        "A short reason\n\n"
-        f"Question: {user_query}\n\n"
-        f"Answer: {answer}\n\n"
-        "Evidence:\n"
-        + "\n".join(evidence_lines)
-    )
+    prompt = _evidence_prompt(user_query, evidence_lines, _review_task(user_query, answer, support_rule))
     try:
         response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
         review_text = (response.message.content or "").strip()

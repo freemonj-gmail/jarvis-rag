@@ -166,9 +166,9 @@ from jarvisrag.answer.fallbacks import (
 )
 from jarvisrag.answer.synthesis import (
     _answer_with_review_loop,
-    _reasoning_guidance,
     _synthesize_evidence_answer,
 )
+from jarvisrag.answer.prompts import _reasoning_guidance
 from jarvisrag.answer.display import (
     _extract_source_references,
     _format_response_for_display,

@@ -482,8 +482,39 @@ class SynthesisBoundedOutputTests(unittest.TestCase):
         self.assertEqual(out, "A grounded answer.")
         self.assertIn("ANSWER SHAPE", prompt)
 
+    def test_every_evidence_prompt_opens_with_the_same_evidence(self):
+        # The model server reuses a prompt opening it has already read, so the
+        # answer, review, refinement and distillation calls over one evidence
+        # set must all open with that evidence, identically.
+        from jarvisrag.answer.fallbacks import _distill_answer_from_evidence
+        from jarvisrag.answer.grounding import _review_answer_against_evidence
+        from jarvisrag.answer.synthesis import _synthesize_evidence_answer
+
+        class Recorder(self._CapturingLLM):
+            def __init__(self, reply):
+                super().__init__()
+                self.prompts, self.reply = [], reply
+
+            def chat(self, messages):
+                self.prompts.append(messages[0].content)
+                resp = super().chat(messages)
+                resp.message.content = self.reply
+                return resp
+
+        evidence = ["- lease.pdf, page 2: Monthly rent is $1,950 from July 1.", "- lease.pdf, page 3: Pets need consent."]
+        question = "What is the monthly rent?"
+        draft = "The monthly rent is $1,950 from July 1 (lease.pdf, page 2). " * 5  # long: no non-answer verdict call
+        llm = Recorder("PASS\nok")
+        _synthesize_evidence_answer(question, evidence, llm)
+        _synthesize_evidence_answer(question, evidence, llm, review_feedback="Name the start date.", prior_answer="x")
+        _review_answer_against_evidence(question, draft, evidence, llm)
+        _distill_answer_from_evidence(question, evidence, llm)
+        self.assertEqual(len(llm.prompts), 4)
+        shared = os.path.commonprefix(llm.prompts)
+        self.assertIn(f"Question: {question}\n\nEvidence:\n" + "\n".join(evidence) + "\n\nEnd of evidence.", shared)
+
     def test_status_fidelity_rule_applies_to_any_question(self):
-        from jarvisrag.answer.synthesis import _STATUS_FIDELITY_RULE
+        from jarvisrag.answer.prompts import _STATUS_FIDELITY_RULE
         _out, prompt = self._run()
         self.assertIn(_STATUS_FIDELITY_RULE.strip(), prompt)
 
