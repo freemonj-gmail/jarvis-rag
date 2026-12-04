@@ -1380,6 +1380,19 @@ class MailAttachmentIndexingTests(unittest.TestCase):
         self.assertEqual(docs[0].metadata["email_subject"], "Thank You for Your Order")
         self.assertEqual(docs[0].metadata["attachment_name"], "agreement.txt")
 
+    def test_an_unchanged_attachment_is_not_judged_again_and_indexes_identically(self):
+        import jarvisrag.text.textproc as textproc
+
+        first = self._index()
+        with patch.object(textproc, "is_low_information_text",
+                          side_effect=AssertionError("re-judged unchanged text")):
+            again = self._index()
+        self.assertEqual([d.hash for d in again], [d.hash for d in first])  # same index fingerprint
+        os.remove(self.inventory)  # without the remembered verdict, the text is judged again
+        with patch.object(textproc, "is_low_information_text", return_value=True) as judge:
+            self.assertEqual(self._index(), [])
+        judge.assert_called_once()
+
     def test_attachments_read_from_the_cache_print_nothing(self):
         from jarvisrag.extraction.mail import mail_attachment_documents
 

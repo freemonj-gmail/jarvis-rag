@@ -1,6 +1,7 @@
 """Apple Mail (.emlx) messages and their staged attachments.
 """
 
+import hashlib
 import html as html_lib
 import json
 import os
@@ -243,15 +244,14 @@ def mail_attachment_documents(email_documents, inventory_path: str, file_extract
             ]
             entry = {"stat": key, "attachments": attachments}
         updated[path] = entry
-    if updated != inventory:
-        os.makedirs(os.path.dirname(inventory_path) or ".", exist_ok=True)
-        temporary = inventory_path + ".tmp"
-        with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump(updated, handle)
-        os.replace(temporary, inventory_path)
+    changed = updated != inventory
 
     documents: list[Document] = []
     for path, entry in updated.items():
+        # Whether each attachment's text is informative, by the digest of that
+        # exact text: the check reads every character and took ~14 of the ~16 s
+        # this pass spent at each start, re-judging text that had not changed.
+        verdicts = entry.setdefault("informative", {})
         for name, attached in entry["attachments"]:
             ext = os.path.splitext(attached)[1].lower()
             try:
@@ -270,6 +270,19 @@ def mail_attachment_documents(email_documents, inventory_path: str, file_extract
                 str(doc.text or "") for doc in extracted
                 if os.path.normcase(os.path.abspath(str(doc.metadata.get("file_path") or ""))) == target
             ).strip()
-            if text and not is_low_information_text(text):
+            if not text:
+                continue
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            informative = verdicts.get(digest)
+            if informative is None:
+                informative = verdicts[digest] = not is_low_information_text(text)
+                changed = True
+            if informative:
                 documents.append(Document(text=text, metadata={**emails[path], "attachment_name": name}))
+    if changed:
+        os.makedirs(os.path.dirname(inventory_path) or ".", exist_ok=True)
+        temporary = inventory_path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(updated, handle)
+        os.replace(temporary, inventory_path)
     return documents
