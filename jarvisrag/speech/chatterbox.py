@@ -8,9 +8,10 @@ it over stdin/stdout. Like every engine it is a
 engine-specific branches.
 
 The worker synthesizes in chunks (runs of whole sentences) and delivers a wav
-for each, but they are joined here and played through a single player call, so
-an answer is heard the way Kokoro's is: printed first, then read back in one
-continuous pass with no seam between chunks.
+for each. Playback starts with the first chunk; every chunk that arrives while
+one plays is joined and played next, so a long answer starts speaking after
+its first chunk with about one short pause, and a short answer (one chunk) is
+read back in one continuous pass.
 
 Any failure -- worker missing, spawn error, synthesis error -- falls back to
 Kokoro, which is constructed lazily so the fallback costs nothing unless used.
@@ -424,14 +425,17 @@ class ChatterboxSpeaker(Speaker):
                 self._restart_worker()
 
     def _render_utterance(self, text) -> bool:
-        """Synthesize the whole answer, then play it as one continuous file.
+        """Synthesize the answer and play it while the rest is synthesized.
 
-        The worker delivers a wav per chunk as each finishes, but they are
-        joined and played through a single player invocation so the answer is
-        heard exactly as Kokoro's is: printed first, then read back without a
-        break. Playing the chunks individually would add a process gap at every
-        seam and risks running dry when a cold GPU generates slower than the
-        audio plays.
+        The worker delivers a wav per chunk as each finishes. Every chunk that
+        is ready when playback is free is joined and played through one player
+        call; whatever arrives during that playback is joined and played next.
+        A player start costs ~1.3 s, so one call per chunk would pause at every
+        seam; joining what is ready keeps a long answer to about one pause,
+        while the first words are heard as soon as the first chunk is ready
+        (measured: ~10 s instead of ~35 s for an 80-second answer, since
+        synthesis runs ~2.4x faster than playback). A short answer is one
+        chunk and plays exactly as before.
         """
         with self._lock:
             self._request_id += 1
@@ -442,30 +446,58 @@ class ChatterboxSpeaker(Speaker):
             spoken = _expand_numbers_to_words(_normalize_spoken_semantics(text))
             self._send({"id": request_id, "text": spoken})
 
-        paths: list[str] = []
+        pending: list[str] = []
+        done = False
+        played_any = False
         while True:
-            event = self._next_event(_CHUNK_TIMEOUT_SECONDS)
-            if event is None:
-                raise RuntimeError(f"TTS worker stopped responding — {self._worker_failure_detail()}")
-            # A late event from an aborted request would otherwise be read as
-            # this one's result.
-            if event.get("id") not in (None, request_id):
-                continue
-            kind = event.get("event")
-            if kind == "chunk":
-                paths.append(event.get("path"))
-                continue
-            if kind == "error":
-                for path in paths:
+            # Wait for the next chunk only when there is nothing to play yet;
+            # then take whatever else has already arrived.
+            events = [] if pending or done else [self._next_event(_CHUNK_TIMEOUT_SECONDS)]
+            while True:
+                try:
+                    events.append(self._events.get_nowait())
+                except queue.Empty:
+                    break
+            failure = ""
+            for event in events:
+                if event is None:
+                    if not done:
+                        failure = f"TTS worker stopped responding — {self._worker_failure_detail()}"
+                    break
+                # A late event from an aborted request would otherwise be read as
+                # this one's result.
+                if done or event.get("id") not in (None, request_id):
+                    continue
+                kind = event.get("event")
+                if kind == "chunk":
+                    pending.append(event.get("path"))
+                elif kind == "error":
+                    failure = event.get("message", "unknown worker error")
+                    break
+                elif kind == "done":
+                    done = True
+            if failure or self._closed:
+                for path in pending:
                     self._discard(path)
-                raise RuntimeError(event.get("message", "unknown worker error"))
-            if kind == "done":
-                break
+                if not failure:
+                    return True
+                if not played_any:
+                    raise RuntimeError(failure)
+                # Part of the answer was already heard; replaying it all in the
+                # fallback voice would repeat it, so stop here.
+                _notice(f"[tts] Chatterbox stopped mid-answer ({failure}); the rest was not spoken.")
+                if not self._worker_alive():
+                    self._restart_worker()
+                return True
+            if pending:
+                played_any = self._play_chunks(pending) or played_any
+                pending = []
+            elif done:
+                # Zero chunks for non-empty text means synthesis produced nothing.
+                return played_any or not text.strip()
 
-        if not paths:
-            # Zero chunks for non-empty text means synthesis produced nothing.
-            return not text.strip()
-
+    def _play_chunks(self, paths) -> bool:
+        """Play ready chunks as one joined file, then delete them."""
         combined = _concatenate_wavs(paths) if len(paths) > 1 else paths[0]
         try:
             played = self._play(combined)

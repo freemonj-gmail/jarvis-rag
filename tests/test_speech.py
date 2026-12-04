@@ -8,6 +8,7 @@ or directly through uv.
 import os
 import sys
 import unittest
+import unittest.mock
 from unittest.mock import Mock
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -144,6 +145,66 @@ class SpeechContextTests(unittest.TestCase):
             self.assertEqual(deferred(), "worded")
             ans._speak_answer(ans.SilentSpeaker(), object(), "Built in 1903.")
         resolve.assert_called_once()
+
+
+class ChatterboxPlaybackTests(unittest.TestCase):
+    """Chatterbox starts speaking with the first chunk, joins whatever arrives
+    meanwhile, and never replays an answer that was partly heard."""
+
+    def _speaker(self, script):
+        """A speaker whose worker replies with ``script``: a list of rounds,
+        each the events that arrive before the next playback finishes."""
+        import queue
+        import threading
+        from jarvisrag.speech import chatterbox
+
+        speaker = chatterbox.ChatterboxSpeaker.__new__(chatterbox.ChatterboxSpeaker)
+        speaker._lock, speaker._request_id, speaker._closed = threading.Lock(), 0, False
+        speaker._events, speaker.played = queue.Queue(), []
+        rounds = iter(script)
+
+        def deliver():
+            for event in next(rounds, []):
+                speaker._events.put(event)
+
+        speaker._send = lambda payload: deliver()
+        speaker._play = lambda path: (speaker.played.append(path), deliver()) and True
+        speaker._discard = lambda path: None
+        speaker._worker_alive = lambda: True
+        speaker._worker_failure_detail = lambda: "stopped"
+        return speaker
+
+    @staticmethod
+    def _chunk(n):
+        return {"id": 1, "event": "chunk", "path": f"c{n}.wav"}
+
+    def _render(self, speaker):
+        from jarvisrag.speech import chatterbox
+        with unittest.mock.patch.object(chatterbox, "_concatenate_wavs", lambda paths: "+".join(paths)), \
+                unittest.mock.patch.object(chatterbox, "_notice", lambda message: None):
+            return speaker._render_utterance("A long answer in several chunks.")
+
+    def test_first_chunk_plays_before_the_rest_are_ready_and_the_rest_play_joined(self):
+        done = {"id": 1, "event": "done"}
+        speaker = self._speaker([[self._chunk(1)], [self._chunk(2), self._chunk(3), done]])
+        self.assertTrue(self._render(speaker))
+        self.assertEqual(speaker.played, ["c1.wav", "c2.wav+c3.wav"])
+
+    def test_a_one_chunk_answer_plays_once(self):
+        speaker = self._speaker([[self._chunk(1), {"id": 1, "event": "done"}]])
+        self.assertTrue(self._render(speaker))
+        self.assertEqual(speaker.played, ["c1.wav"])
+
+    def test_a_failure_after_words_were_heard_is_not_replayed(self):
+        error = {"id": 1, "event": "error", "message": "boom"}
+        speaker = self._speaker([[self._chunk(1)], [error]])
+        self.assertTrue(self._render(speaker))  # True: no fallback voice repeats the answer
+        self.assertEqual(speaker.played, ["c1.wav"])
+
+    def test_a_failure_before_any_audio_still_falls_back(self):
+        speaker = self._speaker([[{"id": 1, "event": "error", "message": "boom"}]])
+        with self.assertRaises(RuntimeError):
+            self._render(speaker)
 
 
 if __name__ == "__main__":
