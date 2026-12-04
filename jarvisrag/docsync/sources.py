@@ -11,6 +11,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Optional
 
 
@@ -30,6 +31,34 @@ _BROWSER_HEADERS = {
 
 
 _STATE_FILENAME = ".docsync_state.json"
+
+
+# When a set was last refreshed. The state file above is rewritten only when
+# something changed, so its own timestamp does not say when a refresh last ran.
+_LAST_REFRESH_FILENAME = ".docsync_last_refresh.json"
+
+
+def _record_refresh(corpus_dir: str, changed: int, failed: int) -> None:
+    """Note that a refresh of this set just finished, with its counts."""
+    record = {"finished": datetime.now().astimezone().isoformat(timespec="seconds"),
+              "changed": changed, "failed": failed}
+    try:
+        with open(os.path.join(corpus_dir, _LAST_REFRESH_FILENAME), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+    except OSError:
+        pass
+
+
+def _last_refresh_note(corpus_dir: str) -> str:
+    """When this set was last refreshed, e.g. "Dec 4, 2026 2:18 PM EST (12 changed)"."""
+    try:
+        with open(os.path.join(corpus_dir, _LAST_REFRESH_FILENAME), encoding="utf-8") as handle:
+            record = json.load(handle)
+        finished = datetime.fromisoformat(record["finished"]).astimezone()
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no earlier refresh recorded"
+    note = f"{finished:%b} {finished.day}, {finished.year} {finished:%-I:%M %p %Z} ({record.get('changed', 0)} changed"
+    return note + (f", {record['failed']} failed)" if record.get("failed") else ")")
 
 
 _HTTP_TIMEOUT = 60.0

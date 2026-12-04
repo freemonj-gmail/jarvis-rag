@@ -24,7 +24,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from jarvisrag.docsync.sources import load_document_sources, refresh_document_set
+from jarvisrag.docsync.sources import (
+    _last_refresh_note,
+    _record_refresh,
+    load_document_sources,
+    refresh_document_set,
+)
 from jarvisrag.docsync.mail import refresh_mail_set
 
 
@@ -65,11 +70,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     total_failed = 0
     max_list = 20  # cap the per-file listing so a large mail delta doesn't flood the terminal
     for doc_set in sets:
+        print(f"[docsync] set '{doc_set.name}' last refreshed: {_last_refresh_note(doc_set.corpus_dir)}")
         with Spinner(f"Refreshing {doc_set.name}"):
             if doc_set.type == "mail":
                 changed, unchanged, failed = refresh_mail_set(doc_set, force=args.force)
             else:
                 changed, unchanged, failed = refresh_document_set(doc_set, force=args.force)
+        _record_refresh(doc_set.corpus_dir, len(changed), len(failed))
         total_changed += len(changed)
         total_failed += len(failed)
         print(

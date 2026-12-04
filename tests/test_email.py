@@ -658,6 +658,19 @@ class RemoteRefreshTests(unittest.TestCase):
                 self.assertEqual(os.stat(destination).st_mtime_ns, before)
                 self.assertEqual(client.get.call_args.kwargs["headers"]["If-None-Match"], '"v1"')
 
+    def test_a_refresh_first_states_when_the_set_was_last_refreshed(self):
+        with tempfile.TemporaryDirectory(prefix="jarvis_remote_sync_") as corpus:
+            doc_set = DocSet(name="reference", corpus_dir=corpus, documents=[])
+            out = io.StringIO()
+            with patch.object(docsync, "load_document_sources", return_value=[doc_set]), \
+                    patch.object(docsync, "refresh_document_set", return_value=(["a.pdf", "b.pdf"], [], [])), \
+                    contextlib.redirect_stdout(out):
+                docsync.main([])
+                docsync.main([])
+            first, second = [line for line in out.getvalue().splitlines() if "last refreshed" in line]
+        self.assertIn("no earlier refresh recorded", first)
+        self.assertRegex(second, r"last refreshed: \w{3} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M \S+ \(2 changed\)")
+
 
 class MailExclusionTests(unittest.TestCase):
     """Excluded mailboxes must drop only messages filed NOWHERE else."""

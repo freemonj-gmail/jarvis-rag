@@ -658,7 +658,9 @@ That split matters on macOS: only a `type: "mail"` set reads the protected
 `~/Library/Mail` and therefore needs Full Disk Access granted to the terminal,
 while `--type remote` needs no special permission. Refreshing the two from
 different terminals is expected. `--force` re-downloads regardless of the cached
-hash/ETag, and `--config` points at an alternate recipe.
+hash/ETag, and `--config` points at an alternate recipe. Before refreshing, each
+set prints when it was last refreshed and how many documents changed then
+(kept in a `.docsync_last_refresh.json` beside the set's files).
 
 It downloads each declared document into its `corpus_dir`, compares the new bytes
 against the on-disk copy by SHA-256, and **rewrites only when the content changed**

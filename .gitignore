@@ -23,6 +23,10 @@ __pycache__/
 # must never be committed (may contain PII and access/refresh tokens).
 jarvis_storage/
 
+# docsync's per-set notes (fetch state, last refresh), wherever a set's files live.
+.docsync_state.json
+.docsync_last_refresh.json
+
 # Security: never commit credentials, auth tokens, or keys of any kind.
 .mcp_tokens.json
 *mcp_tokens*.json
