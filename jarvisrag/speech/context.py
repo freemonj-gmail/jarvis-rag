@@ -228,9 +228,15 @@ def _resolve_spoken_tokens(text: str, llm_client) -> str:
         if usable:
             said = " ".join(said.split())
             # Keep the full stop when the abbreviation ended the line; mid-line, a
-            # capital after it is usually a name ("v. Jones"), not a new sentence.
+            # capital after an expanded abbreviation is usually a name ("v. Jones"),
+            # not a new sentence. When the word was said as itself ("trim." ->
+            # "trim"), the stop ended the sentence.
             rest = worded[end:]
-            if token.endswith(".") and not said.endswith(".") and (not rest.strip() or re.match(r"[ \t]*\n", rest)):
+            ended_line = not rest.strip() or re.match(r"[ \t]*\n", rest)
+            same_word = "." not in token[:-1] and re.sub(r"[^a-z]", "", said.lower()) == re.sub(
+                r"[^a-z]", "", token.lower()
+            )
+            if token.endswith(".") and not said.endswith(".") and (ended_line or same_word):
                 said += "."
             pieces.append(said)
         else:

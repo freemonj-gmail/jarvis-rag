@@ -41,6 +41,8 @@ _READY_TIMEOUT_SECONDS = 420.0
 # A single chunk is bounded by the worker's ~40s-of-audio budget, but a cold GPU
 # can stretch that several-fold before it settles into its steady rate.
 _CHUNK_TIMEOUT_SECONDS = 420.0
+# Measured cost of starting the audio player (afplay) before sound comes out.
+_PLAYER_START_SECONDS = 1.3
 
 # Once the OS kills the worker (SIGKILL, typically an out-of-memory reap) or it
 # fails to restart this many times, respawning a multi-gigabyte process into the
@@ -87,6 +89,16 @@ def _notice(message):
         sys.stdout.flush()
     except Exception:
         pass
+
+
+def _audio_outlasts_synthesis(progress: dict) -> bool:
+    """True when the audio ready now, plus the player's start, lasts at least as
+    long as synthesizing the rest of the answer at the speed seen so far. A
+    worker that does not report its progress is never held back."""
+    remaining, chars, elapsed = progress.get("remaining_chars"), progress.get("chars"), progress.get("elapsed")
+    if remaining is None or not chars or not elapsed:
+        return True
+    return progress.get("seconds", 0.0) + _PLAYER_START_SECONDS >= remaining * elapsed / chars
 
 
 def _concatenate_wavs(paths):
@@ -427,15 +439,14 @@ class ChatterboxSpeaker(Speaker):
     def _render_utterance(self, text) -> bool:
         """Synthesize the answer and play it while the rest is synthesized.
 
-        The worker delivers a wav per chunk as each finishes. Every chunk that
-        is ready when playback is free is joined and played through one player
-        call; whatever arrives during that playback is joined and played next.
-        A player start costs ~1.3 s, so one call per chunk would pause at every
-        seam; joining what is ready keeps a long answer to about one pause,
-        while the first words are heard as soon as the first chunk is ready
-        (measured: ~10 s instead of ~35 s for an 80-second answer, since
-        synthesis runs ~2.4x faster than playback). A short answer is one
-        chunk and plays exactly as before.
+        The worker delivers a wav per chunk (about two sentences) as each
+        finishes. Playback starts once the audio in hand will outlast the rest
+        of the synthesis, estimated from the speed so far; everything ready is
+        joined and played through one player call, and the remainder, ready by
+        the time that ends, is joined and played next. A player start costs
+        ~1.3 s, so a long answer has one such pause, and its first words are
+        heard after ~10 s rather than after the whole synthesis. A short answer
+        is one chunk and plays as soon as it is ready.
         """
         with self._lock:
             self._request_id += 1
@@ -449,10 +460,13 @@ class ChatterboxSpeaker(Speaker):
         pending: list[str] = []
         done = False
         played_any = False
+        hold = False
+        progress: dict = {}
         while True:
-            # Wait for the next chunk only when there is nothing to play yet;
-            # then take whatever else has already arrived.
-            events = [] if pending or done else [self._next_event(_CHUNK_TIMEOUT_SECONDS)]
+            # Wait for the next chunk when there is nothing to play yet, or when
+            # what is ready would run out before the rest is synthesized; then
+            # take whatever else has already arrived.
+            events = [] if (pending and not hold) or done else [self._next_event(_CHUNK_TIMEOUT_SECONDS)]
             while True:
                 try:
                     events.append(self._events.get_nowait())
@@ -471,6 +485,10 @@ class ChatterboxSpeaker(Speaker):
                 kind = event.get("event")
                 if kind == "chunk":
                     pending.append(event.get("path"))
+                    progress["seconds"] = progress.get("seconds", 0.0) + (event.get("seconds") or 0.0)
+                    progress["chars"] = progress.get("chars", 0) + (event.get("chars") or 0)
+                    progress["remaining_chars"] = event.get("remaining_chars")
+                    progress["elapsed"] = event.get("elapsed")
                 elif kind == "error":
                     failure = event.get("message", "unknown worker error")
                     break
@@ -490,6 +508,9 @@ class ChatterboxSpeaker(Speaker):
                     self._restart_worker()
                 return True
             if pending:
+                hold = not played_any and not done and not _audio_outlasts_synthesis(progress)
+                if hold:
+                    continue
                 played_any = self._play_chunks(pending) or played_any
                 pending = []
             elif done:

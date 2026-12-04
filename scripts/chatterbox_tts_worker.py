@@ -16,7 +16,8 @@ process rather than one invocation per utterance.
 PROTOCOL -- newline-delimited JSON, one object per line.
 
   worker -> host   {"event": "ready", "sample_rate": 24000}
-                   {"event": "chunk", "id": N, "index": i, "path": "/tmp/x.wav"}
+                   {"event": "chunk", "id": N, "index": i, "path": "/tmp/x.wav",
+                    "seconds": s, "chars": c, "remaining_chars": r, "elapsed": e}
                    {"event": "done",  "id": N, "chunks": i}
                    {"event": "error", "id": N, "message": "..."}
   host -> worker   {"id": N, "text": "..."}
@@ -24,16 +25,18 @@ PROTOCOL -- newline-delimited JSON, one object per line.
                    {"cmd": "shutdown"}
 
 Chunks are emitted AS THEY FINISH rather than withheld until the end, leaving the
-presentation choice to the host; today it joins them and plays the answer as one
-continuous file. A chunk is a run of whole sentences (up to ~510 chars, so tens
-of seconds of audio), never a word or phrase, and the seam handling below matches
+presentation choice to the host. Each carries its audio length, its text length,
+the text still to synthesize and the synthesis time so far, so the host can tell
+when the audio in hand will outlast the rest of the synthesis. A chunk is a run
+of whole sentences, never a word or phrase, and the seam handling below matches
 ``generate_long`` -- so the joined result is identical to the single-file path.
 
-Chunking is delegated to ``chatterbox.long_text`` untouched: its ~510-char
-budget is calibrated against ``MIN_SPEECH_TOKENS_PER_CHAR``, which holds off EOS
-to prevent long-text truncation. Re-splitting the text here would silently
-invalidate that calibration, so the host sends whole text and this worker never
-imposes a budget of its own.
+Chunking uses ``chatterbox.long_text.chunk_text`` with a budget of about two
+sentences (``--max-chars``) rather than its ~510-char default. Measured on long
+answers: ~510-char chunks run 20-40 s, some hit the model's 1000-token (40 s)
+cap, and they carry over twice as many mid-sentence pauses as ~200-char chunks,
+with no gain in word accuracy. The EOS hold-off (``MIN_SPEECH_TOKENS_PER_CHAR``)
+scales per character, so it applies to the smaller chunks unchanged.
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ import queue
 import sys
 import tempfile
 import threading
+import time
 
 # The MPS caching allocator keeps every freed buffer until usage passes its low
 # watermark (default 1.4 x the GPU's recommended working set). Each sampling step
@@ -189,9 +193,10 @@ class Worker:
 
         import torch
 
-        chunks = self.chunk_text(text)
+        chunks = self.chunk_text(text, max_chars=self.args.max_chars)
         last = len(chunks) - 1
         emitted = 0
+        started = time.monotonic()
 
         for index, chunk in enumerate(chunks):
             if self.cancelled.is_set():
@@ -210,6 +215,10 @@ class Worker:
                 id=request_id,
                 index=index,
                 path=self.write_wav(wav, request_id, index),
+                seconds=wav.shape[-1] / self.model.sr,
+                chars=len(chunk),
+                remaining_chars=sum(len(rest) for rest in chunks[index + 1:]),
+                elapsed=time.monotonic() - started,
             )
             emitted += 1
 
@@ -240,6 +249,12 @@ def main(argv=None) -> int:
     parser.add_argument("--exaggeration", type=float, default=0.3)
     parser.add_argument("--cfg-weight", type=float, default=0.5)
     parser.add_argument("--silence-ms", type=int, default=125)
+    parser.add_argument(
+        "--max-chars",
+        type=int,
+        default=200,
+        help="Text per synthesis call: about two sentences (see the module docstring).",
+    )
     parser.add_argument(
         "--no-warmup",
         dest="warmup",

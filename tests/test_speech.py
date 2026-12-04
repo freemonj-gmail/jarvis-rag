@@ -52,6 +52,15 @@ class SpeechContextTests(unittest.TestCase):
         self.assertNotIn("|$1,903]]", llm.prompts[0])
         self.assertNotIn("|5%]]", llm.prompts[0])
 
+    def test_a_sentence_ending_word_keeps_its_full_stop(self):
+        from jarvisrag.speech import _resolve_spoken_tokens
+
+        llm = self._FakeLLM('{"1|trim.": "trim", "2|API": "A P I", "3|U.S.": "U S", "4|Army.": "Army"}')
+        out = _resolve_spoken_tokens("It is the base trim. Use the API. Ask Dr. Smith in the U.S. Army.", llm)
+        # A word said as itself ended its sentence; an expanded abbreviation or an
+        # initialism mid-line did not.
+        self.assertEqual(out, "It is the base trim. Use the A P I. Ask Doctor Smith in the U S Army.")
+
     def test_reading_under_another_marker_is_not_applied(self):
         from jarvisrag.speech import _resolve_spoken_tokens
 
@@ -205,6 +214,23 @@ class ChatterboxPlaybackTests(unittest.TestCase):
         speaker = self._speaker([[{"id": 1, "event": "error", "message": "boom"}]])
         with self.assertRaises(RuntimeError):
             self._render(speaker)
+
+    def test_playback_waits_until_the_audio_in_hand_outlasts_the_rest_of_the_synthesis(self):
+        def chunk(n, seconds, chars, remaining, elapsed):
+            return dict(self._chunk(n), seconds=seconds, chars=chars, remaining_chars=remaining, elapsed=elapsed)
+
+        done = {"id": 1, "event": "done"}
+        speaker = self._speaker([
+            # 3 s of audio, but the other 450 chars need ~18 s at this speed: hold.
+            [chunk(1, 3.0, 50, 450, 2.0)],
+            # 13 s in hand against ~9 s still to synthesize: play both now.
+            [chunk(2, 10.0, 150, 300, 6.0)],
+            [chunk(3, 9.0, 150, 150, 10.0), chunk(4, 9.0, 150, 0, 14.0), done],
+        ])
+        # Each wait for the worker delivers its next chunk, as if just synthesized.
+        speaker._next_event = lambda timeout: (speaker._events.empty() and speaker._send(None), speaker._events.get(timeout=5))[1]
+        self.assertTrue(self._render(speaker))
+        self.assertEqual(speaker.played, ["c1.wav+c2.wav", "c3.wav+c4.wav"])
 
 
 if __name__ == "__main__":
