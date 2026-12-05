@@ -133,5 +133,42 @@ def run_tests() -> None:
     print("Ctrl-C cancellation tests passed")
 
 
+def run_input_tests() -> None:
+    import tempfile
+
+    from jarvisrag.iotools import read_user_query
+
+    def read(*typed: str) -> tuple[str, str]:
+        out = io.StringIO()
+        with patch("builtins.input", side_effect=list(typed)), redirect_stdout(out):
+            return read_user_query("You: "), out.getvalue()
+
+    # Terminal.app's bracketed-paste end marker lands before the typed ">>>";
+    # left in, the block never closed and the markers joined the question.
+    text, _ = read("<<<", "\x1b[200~## About the role", "Build products.", "\x1b[201~>>>")
+    assert text == "## About the role\nBuild products.", text
+
+    text, shown = read("<<<", ">>>")
+    assert text == "" and "Nothing was captured" in shown, shown
+
+    with tempfile.NamedTemporaryFile("w", suffix=" notes.md", delete=False) as handle:
+        handle.write("A long job description.\n")
+    try:
+        dragged = handle.name.replace(" ", "\\ ") + " "  # as Terminal.app drops a file
+        text, shown = read(dragged)
+        assert text == "A long job description." and "as your question" in shown, (text, shown)
+        text, _ = read(f"'{handle.name}' How well do I fit?")
+        assert text == "A long job description.\n\nHow well do I fit?", text
+    finally:
+        os.unlink(handle.name)
+
+    # A question that merely starts with "/" is not a file.
+    text, _ = read("/etc is it a folder?")
+    assert text == "/etc is it a folder?", text
+
+    print("Input reading tests passed")
+
+
 if __name__ == "__main__":
     run_tests()
+    run_input_tests()

@@ -302,8 +302,56 @@ def _drain_buffered_lines(max_lines: int = 2000) -> list[str]:
             break
         if not line:
             break
-        extra.append(line.rstrip("\n"))
+        extra.append(_without_paste_markers(line.rstrip("\n")))
     return extra
+
+
+# Terminals that support "bracketed paste" wrap pasted text in these markers when
+# a program has switched the mode on; macOS Terminal.app then sends them to Jarvis
+# as ordinary characters. Left in, the end marker sits in front of the user's
+# ">>>" so the block never closes, and both end up in the question.
+_PASTE_MARKERS = ("\x1b[200~", "\x1b[201~")
+# macOS hands a program at most this many bytes of one terminal line (MAX_CANON);
+# the rest of the line, its Enter included, is discarded.
+_TERMINAL_LINE_LIMIT = 1024
+
+
+def _without_paste_markers(line: str) -> str:
+    for marker in _PASTE_MARKERS:
+        line = line.replace(marker, "")
+    return line
+
+
+def _query_from_file(line: str) -> Optional[str]:
+    """The text of the file a line names, followed by any question after it.
+
+    A path typed or dragged onto the prompt (Terminal.app pastes it with spaces
+    escaped; it may also be quoted) must start with "/" or "~", so an ordinary
+    question is never read as a file. Returns None when the line does not name a
+    readable file.
+    """
+    import shlex
+
+    stripped = line.strip()
+    if not stripped.lstrip("'\"").startswith(("/", "~")):
+        return None
+    try:
+        words = shlex.split(stripped)
+    except ValueError:
+        return None
+    path = os.path.expanduser(words[0]) if words else ""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError as error:
+        print(f"[jarvis] Could not read {path}: {error}")
+        return None
+    question = " ".join(words[1:]).strip()
+    print(f"[jarvis] Read {len(text):,} characters from {os.path.basename(path)}"
+          + (" with your question." if question else " as your question."))
+    return f"{text.strip()}\n\n{question}" if question else text.strip()
 
 
 def read_user_query(
@@ -326,11 +374,20 @@ def read_user_query(
       (``<<<``) to begin, then paste or type any number of lines (blank lines
       and paragraph breaks are preserved), and finish with a line that is exactly
       ``close_marker`` (``>>>``) or end-of-input (Ctrl-D). The wrapper markers
-      themselves are stripped from the returned text. Reading line-by-line also
-      sidesteps the per-line terminal cap because each line is read separately.
+      themselves are stripped from the returned text. Reading line-by-line keeps
+      each line under the per-line terminal cap as long as the text has line
+      breaks; a single line past the cap needs a file (below).
 
     EOF (Ctrl-D) at the top-level prompt returns ``"exit"`` so the REPL can quit
     cleanly instead of raising ``EOFError``.
+
+    - Line limit: macOS passes at most ~1,024 bytes of a single terminal line to
+      the program and drops the rest, so one very long line cannot be pasted.
+      Jarvis says so when ``<<<`` starts a block. For such text, save it to a
+      file and give its path (``/...`` or ``~/...``; dragging the file onto the
+      prompt types it), optionally followed by a question: the whole file is read.
+    - Bracketed-paste markers that some terminals send around pasted text are
+      removed, so a paste never hides the closing ``>>>``.
 
     - Bare paste (no markers): a multi-line paste arrives as ONE burst, so the
       lines after the first are already sitting in the terminal buffer when
@@ -341,11 +398,14 @@ def read_user_query(
       the line-at-a-time contract is preserved exactly.
     """
     try:
-        first_line = input(prompt)
+        first_line = _without_paste_markers(input(prompt))
     except EOFError:
         return "exit"
 
     if first_line.strip() != open_marker:
+        from_file = _query_from_file(first_line)
+        if from_file is not None:
+            return from_file
         pending = _drain_buffered_lines()
         if pending:
             print(
@@ -355,13 +415,21 @@ def read_user_query(
             return "\n".join([first_line, *pending])
         return first_line
 
+    print(
+        f"[jarvis] Paste or type your text, then '{close_marker}' on its own line (or Ctrl-D). "
+        f"A single line longer than ~{_TERMINAL_LINE_LIMIT:,} characters is cut off by the terminal; "
+        "for such text, save it to a file and enter the file's path instead."
+    )
     lines: list[str] = []
     while True:
         try:
-            line = input()
+            line = _without_paste_markers(input())
         except EOFError:
             break
         if line.strip() == close_marker:
             break
         lines.append(line)
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if not text.strip():
+        print(f"[jarvis] Nothing was captured between {open_marker} and {close_marker}.")
+    return text

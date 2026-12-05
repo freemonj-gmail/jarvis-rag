@@ -46,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     print("\n\nAsk questions about your data! Type 'exit' to quit.")
     print("For long, multi-paragraph input, type '<<<', paste your text, "
           "then type '>>>' (or press Ctrl-D) to submit.")
+    print("For very long text, save it to a file and enter (or drag in) the file's path, "
+          "optionally followed by your question.")
     print("Press Ctrl-C to cancel the current request and return to the prompt.")
 
     last_turn: dict[str, object] = {}
