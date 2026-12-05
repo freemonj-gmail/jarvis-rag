@@ -38,6 +38,10 @@ class Speaker:
             pass  # executor already shut down
 
     def _speak_async(self, text) -> None:
+        # An answer still queued when the session closes is dropped, before and
+        # after its wording (a model call), rather than spoken after exit.
+        if not self._accepting():
+            return
         # Deferred wording runs here, on the speech thread, not the REPL's.
         if callable(text):
             try:
@@ -45,7 +49,7 @@ class Speaker:
             except Exception as error:
                 self._wording_failed(error)
                 return
-            if not text:
+            if not text or not self._accepting():
                 return
         self._render(text)
 

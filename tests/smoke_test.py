@@ -643,13 +643,26 @@ class SmokeTests(unittest.TestCase):
         # respawned into the same pressure; Chatterbox retires for the session so
         # Kokoro speaks instead of the machine thrashing. Dormant when no kill
         # happens, so a machine with headroom is unaffected.
+        from jarvisrag.speech import chatterbox
         from jarvisrag.speech.chatterbox import ChatterboxSpeaker, _MAX_WORKER_RESTARTS
+        import tempfile
+        from unittest import mock
         class _FakeProc:
             def __init__(self, code):
                 self._code = code
 
             def poll(self):
                 return self._code
+        # The retirement notices go to a throwaway log, never the user's real one.
+        with tempfile.TemporaryDirectory() as log_dir:
+            log = os.path.join(log_dir, "jarvis-tts.log")
+            with mock.patch.object(chatterbox, "_CLIENT_LOG", log):
+                self._check_chatterbox_retirement(ChatterboxSpeaker, _MAX_WORKER_RESTARTS, _FakeProc)
+            with open(log, encoding="utf-8") as handle:
+                assert "killed by the OS" in handle.read()
+
+    @staticmethod
+    def _check_chatterbox_retirement(ChatterboxSpeaker, _MAX_WORKER_RESTARTS, _FakeProc):
         killed = ChatterboxSpeaker.__new__(ChatterboxSpeaker)
         killed._disabled_for_session = False
         killed._restart_attempts = 0

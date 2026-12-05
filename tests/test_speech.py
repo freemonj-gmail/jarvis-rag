@@ -215,6 +215,34 @@ class ChatterboxPlaybackTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self._render(speaker)
 
+    def test_nothing_is_worded_or_spoken_after_the_session_closes(self):
+        import threading
+        from jarvisrag.speech import chatterbox
+
+        closed = chatterbox.ChatterboxSpeaker.__new__(chatterbox.ChatterboxSpeaker)
+        closed._closed, closed._ready = True, threading.Event()
+        closed._ready.set()
+        closed._fallback, closed._fallback_factory = None, unittest.mock.Mock()
+        wording = unittest.mock.Mock(return_value="An answer queued before exit.")
+        closed._speak_async(wording)
+        closed._render("An answer already worded.")
+        wording.assert_not_called()
+        closed._fallback_factory.assert_not_called()  # no Kokoro after exit
+
+        # Closing mid-answer stops the worker; that must not read as a failure
+        # that restarts it.
+        speaker = self._speaker([[self._chunk(1), self._chunk(2)]])
+        def play_then_close(path):
+            speaker.played.append(path)
+            speaker._closed = True
+            speaker._events.put(None)  # the worker has shut down
+            return True
+        speaker._play = play_then_close
+        speaker._worker_alive = lambda: False
+        speaker._restart_worker = unittest.mock.Mock()
+        self.assertTrue(self._render(speaker))
+        speaker._restart_worker.assert_not_called()
+
     def test_playback_waits_until_the_audio_in_hand_outlasts_the_rest_of_the_synthesis(self):
         def chunk(n, seconds, chars, remaining, elapsed):
             return dict(self._chunk(n), seconds=seconds, chars=chars, remaining_chars=remaining, elapsed=elapsed)

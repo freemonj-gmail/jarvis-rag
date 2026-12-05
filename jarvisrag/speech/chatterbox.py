@@ -418,6 +418,8 @@ class ChatterboxSpeaker(Speaker):
 
     def _render(self, text):
         self._ready.wait(_READY_TIMEOUT_SECONDS)
+        if self._closed:
+            return
         if self._disabled_for_session or self._start_failed or not self._worker_alive():
             # A worker reaped by the OS while idle means the machine is out of
             # memory; retire it now rather than letting the next turn respawn it.
@@ -429,6 +431,8 @@ class ChatterboxSpeaker(Speaker):
             if not self._render_utterance(text):
                 self._speak_with_fallback(text)
         except Exception as error:
+            if self._closed:
+                return
             self._speak_with_fallback(text)
             _notice(f"[tts] Chatterbox synthesis failed ({error}); used Kokoro for this answer.")
             # Reinstate the worker so only this answer is degraded, unless doing
@@ -497,7 +501,8 @@ class ChatterboxSpeaker(Speaker):
             if failure or self._closed:
                 for path in pending:
                     self._discard(path)
-                if not failure:
+                # Closing stops the worker, which can also read as a failure.
+                if self._closed or not failure:
                     return True
                 if not played_any:
                     raise RuntimeError(failure)
@@ -561,8 +566,12 @@ class ChatterboxSpeaker(Speaker):
 
         Chatterbox is fed the engine-agnostic prose directly, while Kokoro needs
         the orthographic scrubbing in ``KokoroSpeaker.clean_text`` -- so the raw
-        text is handed over rather than anything shaped for Chatterbox.
+        text is handed over rather than anything shaped for Chatterbox. Never
+        after the session closed: the worker being gone then is the shutdown,
+        not a failure to cover.
         """
+        if self._closed:
+            return
         engine = self._ensure_fallback()
         if engine is not None:
             engine.speak(text)
@@ -588,7 +597,9 @@ class ChatterboxSpeaker(Speaker):
                 playback.terminate()
 
             if self.executor is not None:
-                self.executor.shutdown(wait=False)
+                # Drop answers still waiting to be spoken; the one in progress
+                # stops at its next chunk (see _render_utterance).
+                self.executor.shutdown(wait=False, cancel_futures=True)
                 self.executor = None
 
             if self._worker_alive():
