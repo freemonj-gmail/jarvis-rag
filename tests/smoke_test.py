@@ -425,9 +425,9 @@ class SmokeTests(unittest.TestCase):
         from jarvisrag.answer.bootstrap import DEFAULT_RETRIEVAL_TOP_K
         tuned_top_k = int(DEFAULT_RETRIEVAL_TOP_K)
         assert tuned_top_k > 0, "retrieval breadth must be positive"
-        readme = open(os.path.join(os.path.dirname(__file__), "..", "README.md"), encoding="utf-8").read()
+        readme = open(os.path.join(os.path.dirname(__file__), "..", "docs", "configuration.md"), encoding="utf-8").read()
         assert f"| `JARVIS_RETRIEVAL_TOP_K` | `{tuned_top_k}` |" in readme, (
-            "README documents a different retrieval breadth than the code default"
+            "docs/configuration.md documents a different retrieval breadth than the code default"
         )
 
     def test_group_documents_by_source_windows(self):

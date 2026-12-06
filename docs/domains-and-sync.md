@@ -1,0 +1,155 @@
+# Domain corpora and keeping sources fresh
+
+[← Back to the README](../README.md)
+
+Routed subject corpora and the docsync refresh step, including Apple Mail.
+
+## Domain corpora (routed sub-indexes)
+
+Some subjects deserve their own **authoritative reference corpus** kept apart from
+your everyday documents — e.g. a set of federal-benefits handbooks (OPM/SSA/TSP) that
+should answer retirement questions without diluting résumé or contract retrieval.
+Jarvis supports this with **routed domain sub-indexes**, declared as data in
+`document_sources.json` and **on by default** (no flag).
+
+How it works:
+
+- **Separate index, not a filter.** Each domain builds its **own** index with its
+  **own** docstore and vector collection. This is deliberate: the BM25 sparse
+  retriever indexes the whole docstore and has no metadata-filter support, so a
+  single shared collection could not keep domain text from leaking into — or
+  crowding — ordinary queries. A separate index is the only clean isolation.
+- **Gated by routing terms.** A domain is consulted when the query matches one of
+  its `match_any` terms (e.g. `fers`, `tsp`, `federal annuity`), matched like MCP
+  routing terms: at the start of a word, so `opm` never matches "development". Otherwise it is
+  searched only as a fallback: when the first answer fails, or does not supply
+  everything the question asked for (judged by the model on meaning, however the
+  answer words it), each unconsulted domain is tried on its own (most relevant
+  first). A domain that answers fully wins; otherwise the first one that answers
+  at least part of the question is kept. Answers that already succeed never touch
+  a non-matching domain.
+- **Merged like MCP evidence.** When a domain matches, its evidence is prepended
+  as high-precedence context (after any MCP evidence, before local evidence).
+  When several domains match the same question, their ranked lines alternate
+  (first of each, then second of each, ...) under one shared limit, so every
+  matched domain is represented instead of the first one filling it.
+- **Clean references.** For a domain-routed query, the normal home-corpus
+  force-include is suppressed, so the answer cites the domain sources rather than
+  pulling in unrelated files from your working folder.
+- **Persistent.** Each domain persists into its own collection + directory and
+  **reloads** on later startups instead of re-embedding every launch; after a
+  `make docs-refresh` changes a file, only the changed documents are re-embedded,
+  and the old chunks of changed or deleted files are removed from the index.
+
+A domain self-activates when its entry has `match_any` routing terms and its
+`corpus_dir` exists; otherwise it is silently skipped. Any per-domain failure is
+logged and never blocks startup.
+
+## Keeping remote sources fresh (docsync)
+
+Reference corpora that come from the web (e.g. OPM/SSA benefit handbooks) are
+refreshed with a small **document-sync** step, driven by the same
+`document_sources.json` recipe:
+
+```bash
+make docs-refresh                         # every set
+make docs-refresh ARGS="--type remote"    # only web-downloaded corpora
+make docs-refresh ARGS="--set mail"       # a single named set
+```
+
+`--type` selects sets by their `type` field, so `--type remote` covers every
+downloaded corpus — including any added later — without naming them one by one.
+That split matters on macOS: only a `type: "mail"` set reads the protected
+`~/Library/Mail` and therefore needs Full Disk Access granted to the terminal,
+while `--type remote` needs no special permission. Refreshing the two from
+different terminals is expected. `--force` re-downloads regardless of the cached
+hash/ETag, and `--config` points at an alternate recipe. Before refreshing, each
+set prints when it was last refreshed and how many documents changed then
+(kept in a `.docsync_last_refresh.json` beside the set's files).
+
+It downloads each declared document into its `corpus_dir`, compares the new bytes
+against the on-disk copy by SHA-256, and **rewrites only when the content changed**
+(atomic replace). Requests carry browser-like headers because several publishers
+(including opm.gov, ssa.gov, and tsp.gov) reject a bare user agent outright. Where
+the server supports it, a conditional `ETag` / `Last-Modified` request avoids
+re-downloading unchanged files entirely; a small state sidecar tracks those
+validators. Because a rewrite happens only on real change, the domain index's
+delta-sync then re-embeds just the documents that moved.
+
+### Local mail refresh and benchmarking
+
+Sets with `type: "mail"` use the same `make docs-refresh` command to copy local
+Apple Mail `.emlx` files into the configured corpus (`ARGS="--type mail"` limits a
+run to them). Refresh does not build the index. Only the copy operation needs
+access to the live Mail directory; it does not open Mail's database or write back
+to Mail.
+
+Two filters narrow what is staged. `exclude_folders` on the set skips mailboxes by
+name (matched on whole path segments, so `Trash` never matches `Trashed Drafts`),
+and `JARVIS_MAIL_ACCOUNTS` limits staging to named accounts. Both drop a message
+only when *every* copy of it is out of scope, so mail filed in both an excluded and
+an included location is kept. Leaving `JARVIS_MAIL_ACCOUNTS` unset indexes every
+account. Narrowing either filter prunes the now-out-of-scope staged copies on the
+next refresh; the originals in Mail are never touched.
+
+Apple Mail stores most attachment files outside the message, so refresh also
+mirrors each staged message's attachment files into a sibling
+`<corpus_dir>_attachments/` directory, as APFS clones where possible, so the mirror
+takes almost no extra disk. The staged message's MIME headers act as the pointer.
+Readable document attachments (PDF, Word, Excel, PowerPoint, HTML, RTF, text, CSV)
+are indexed as part of their email, so a question can find an answer that only an
+attachment holds, and the answer cites the email. A small inventory beside the
+mail index records each email's attachments, so only new or changed emails are
+re-checked. When an answer is built from mail, the attachments of the top few
+evidence emails are also read for their most relevant passage (this covers images,
+which are not indexed); a passage joins the evidence only if it passes the same
+relevance check as every retrieved chunk and is not already there. Reading
+attachments needs no Full Disk Access. Attachments Mail never downloaded to this
+Mac cannot be read.
+
+Run refresh before indexing, not concurrently. The first build of a mail domain
+index runs only on a launch with `JARVIS_BUILD_MAIL_INDEX=1` (it takes hours and
+resumes from its checkpoint if interrupted); after that, every startup reloads the
+index and picks up refreshed messages. Keep the machine awake for a long build (for
+example `caffeinate -i -s` on macOS); a sleeping Mac pauses it. Unchanged messages reuse
+caches; incomplete refreshes and indexing failures must be resolved before using
+the affected mail index. Legacy refresh state can require a one-time copy-and-hash
+verification, and older interrupted builds without checkpoints cannot reuse their
+uncheckpointed embeddings.
+
+Checkpointed mail indexing requires `JARVIS_CONTEXT_MODE=chunk` and a persistent
+`milvus` or `local` backend. Keep `owned_index.sqlite3` beside the domain index to
+resume interrupted work. This private checkpoint contains message text and
+embeddings; allow disk space for it and for old and replacement vectors during
+updates. Milvus capacity is governed by available resources and server configuration,
+not an application vector-count quota.
+
+Run the service-free email checks with `make mail-test`, also included in `make test`.
+They live in `tests/test_email.py` and use synthetic data. For live storage validation,
+start local Milvus on `127.0.0.1:19530` and run the following through `uv`. It creates
+and removes a uniquely named disposable collection, never the production collections:
+
+```bash
+uv run --offline python -c 'import runpy; runpy.run_path("tests/test_email.py")["verify_live_milvus"]()'
+```
+
+The standalone benchmark reads a bounded sample from the completed local copy
+and its extraction cache, retaining the current chunking, metadata, model, and
+float32 precision. It does not refresh mail, load the answer runtime, or write to
+Milvus. Model files must already be cached:
+
+```bash
+uv run --offline python scripts/bench_mail_embedding.py --sample 128 --repeat 2 --candidate-batch-sizes 8
+```
+
+Output contains aggregate timings, vector comparisons, and memory measurements,
+not message text or identifiers. Projections cover embedding only, not a complete
+build. Near-identical vectors are not proof of unchanged answer accuracy; batch
+experiments do not change production defaults. A full build of a mailbox of about
+330,000 chunks has completed on Apple Silicon, embedding at roughly 10 chunks per
+second (about 9 hours of embedding), so the two-hour first-build target has not been
+met. Spot checks of mail answers (including answers read from attachments) were
+correct; there is no systematic mail answer-quality evaluation yet. MIME/thread
+context handling and mail-only/no-egress answer routing remain unresolved; separate
+vector collections alone do not enforce those boundaries. Do not treat the benchmark
+or storage tests as full-feature readiness approval.

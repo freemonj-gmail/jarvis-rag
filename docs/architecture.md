@@ -1,0 +1,195 @@
+# How Jarvis works
+
+[← Back to the README](../README.md)
+
+Document extraction, retrieval, conversation handling and the math lane.
+
+## Document extraction & OCR
+
+Jarvis extracts text from scanned pages and images through a **confidence-routed
+page pipeline** that is **always on**. Native text is read directly; low-confidence
+regions and image-only pages are routed to OCR.
+
+On **macOS**, the default document-OCR engine is **Apple Vision OCR** (via the
+on-device `Vision` framework) — it is verbatim, fast (~200 ms/image), fully local,
+and free. It runs ahead of everything else on the OCR path, so text is transcribed
+exactly as written rather than paraphrased or hallucinated.
+
+The solution **remains cross-platform**. Apple Vision is *preferred* on macOS, not
+required: off macOS it self-disables and the pipeline automatically falls back to
+the pytesseract / easyocr OCR path. A vision-language model (VLM)
+remains available for **optional image captioning** only (`JARVIS_VLM_CAPTION=1`);
+it is no longer on the verbatim-text path.
+
+> **Note on the Surya stage.** The confidence-routed pipeline also contains an
+> integrated Surya layout + recognition stage (`JARVIS_ENABLE_SURYA`), but it is
+> **dormant by default and not part of the active OCR path**. Current `surya-ocr`
+> releases pin `pillow<11`, which conflicts with this project's `pillow>=12.2.0`,
+> so Surya is intentionally **not declared as a dependency** and does not resolve
+> in the standard environment. The integration is retained on purpose — like
+> unused SDK surface kept for forward compatibility — so the stage can be enabled
+> in an isolated environment once a `pillow>=12`-compatible `surya-ocr` ships. It
+> has no effect on normal operation.
+
+To disable Apple Vision OCR on macOS (e.g. to force the cross-platform OCR path),
+set `JARVIS_ENABLE_APPLE_OCR=0`.
+
+## Retrieval architecture (hybrid search)
+
+Jarvis retrieves with **hybrid search by default** — it runs a **BM25 sparse
+lexical** retriever and a **dense vector** retriever (Milvus, or the local store)
+on *every* query and merges their results with **Reciprocal Rank Fusion (RRF)**.
+This is the native runtime. (`JARVIS_HYBRID=0` is a diagnostic switch that forces
+dense-only retrieval when isolating a retrieval issue.)
+
+Why hybrid: this corpus (resumes, contracts, PDFs) is full of exact tokens —
+names, dates, dollar amounts, IDs, defined terms — where pure embedding search can
+underperform. BM25 closes that lexical recall gap, while the dense path keeps
+semantic matching. Everything runs **100% locally** (no OpenAI / external calls).
+
+The dense path searches Milvus **exactly** (a `FLAT` index that compares the query
+against every stored vector), not approximately. On a ~330k-vector mail corpus an
+approximate HNSW index returned only about two-thirds of the true top 32 for
+natural-language questions, while exact search costs roughly 0.2 s per search
+there. Collections created with the older HNSW index switch to `FLAT` in place on
+first open; stored vectors are kept, nothing is re-embedded.
+
+**It is a merge, not an either-or.** Both retrievers always run. RRF scores each
+chunk by `sum(1 / (k + rank))` across the lists it appears in, so:
+
+- chunks found by **both** retrievers get a consensus boost and rank highest,
+- chunks found by **only one** are still included,
+- the fused pool is a genuine **union** (BM25-only + dense-only + shared) that the
+  LLM answers from — it never settles for one source while the other had a hit.
+
+```mermaid
+flowchart LR
+    Q[user query] --> EXP[multi-query expansion]
+    EXP --> B[BM25 sparse<br/>lexical top-k]
+    EXP --> M[Milvus dense<br/>exact vector top-k]
+    B --> RRF[Reciprocal Rank Fusion<br/>sum 1/k+rank across both lists]
+    M --> RRF
+    RRF --> U[fused pool<br/>BM25-only + dense-only + shared]
+    U --> FI[filename force-include]
+    FI --> SC[lexical re-rank / filter]
+    SC --> LLM[LLM answers from merged evidence]
+    LLM --> DIS{non-answer / empty?<br/>judged by meaning}
+    DIS -->|no| ANS[answer]
+    DIS -->|yes| TOP{evidence about<br/>the question?}
+    TOP -->|yes| PRE[evidence preview or<br/>one clarifying question]
+    TOP -->|no| GK[general-knowledge fallback<br/>corpus-miss only]
+```
+
+Hybrid degrades gracefully: if the BM25 package is unavailable or the docstore is
+empty, Jarvis logs the reason and uses dense-only retrieval so queries never
+hard-fail. BM25 builds in-memory from the already-loaded docstore at startup, so
+it is independent of the Milvus embedding / reindex-skip path — enabling it does
+not trigger re-embedding.
+
+## Conversation & output
+
+Jarvis keeps lightweight conversational state across turns in a single session:
+
+- **Follow-ups understood by meaning.** The model judges whether each new message
+  continues the previous exchange or starts a new question, so "How long did **he**
+  work **there**?" and a short "And for heads of household?" carry the previous
+  question into retrieval, while a self-contained question that merely contains
+  "it" ("Who qualifies for the child tax credit, and how much is it?") starts
+  fresh. A reply to a clarifying question ("Which year?") is linked back to it,
+  unless the user moved on to a new question. Clear cases (a bare number, a named
+  file) are decided without the model, and word rules are the fallback when the
+  model is unavailable.
+- **Unrelated text is never presented as evidence.** Retrieval admits text that
+  shares words with a question, so a question outside your documents ("Who was the
+  first woman to win a Nobel Prize?") can pull in pages that merely contain "first"
+  or "prize". When that evidence yields no answer, the model judges by meaning
+  whether it is about the question at all; if not, Jarvis answers from general
+  knowledge (labelled as such) instead of listing the unrelated pages. Evidence
+  that *is* about the question but lacks the detail asked for is still shown, or
+  prompts one clarifying question.
+- **Non-answers recognized by meaning.** A short reply that gives none of what
+  was asked, however it is worded ("The resume doesn't list a GPA", "Nothing here
+  names the plumber"), is judged a non-answer by the model and starts the fallback
+  chain above. A short answer that merely sounds like a refusal ("No, the bar does
+  not contain peanuts") is kept. When review keeps failing, the model also reads
+  the reviewer's objection to tell an answer that states things the evidence does
+  not support (replaced by an evidence-based answer) from one that is only
+  incomplete.
+- **Every stated figure is checked against the evidence.** After the model
+  reviewer approves an answer, each number it states (amounts, rates, years,
+  scores) must appear in the retrieved evidence or the question; numbers are
+  compared by value, so "2.54" matches "2.540". An answer stating a figure from
+  nowhere is sent back with that figure named, and the earlier answer is replaced
+  by an evidence-based fallback if the retries do not fix it.
+- **Clean source list.** The printed answer keeps its values and inline
+  citations, followed by a de-duplicated **References** block listing each unique
+  source (`file (page N)`) once — instead of repeating the whole answer.
+- **Citations are never spoken.** Text-to-speech reads the answer's prose and
+  values but never reads filenames, extensions, or page numbers aloud, nor a
+  citation the model writes in the words of the answer's own source labels (such
+  as "(irc)" for a tax-law source). Filenames the model weaves into a sentence are
+  spoken as "the document" / "the documents" so the audio stays natural; the
+  printed output is unaffected.
+- **Abbreviations, codes and numbers are read by context.** How a token is said
+  often depends on its meaning: "Ct." is Court in an address and carat on a
+  diamond, "1903" is a year in "won in 1903" but a count in "1903 workers", a
+  postal code is read digit by digit and a form number in pairs ("ten forty").
+  Before speaking, Jarvis finds such tokens by their shape (digits, symbols,
+  abbreviations with a period, capitals, a unit after a number) and asks the
+  answer model how each is said in its sentence. Only those tokens change, and a
+  reading is used only if it is plain words that keep every number's exact value;
+  otherwise the fixed wording rules apply, as they do when the model is
+  unavailable. This runs on the speech thread, so the printed answer and the next
+  prompt are not delayed; audio starts a second or so later on long answers.
+  Roman numerals are read by meaning too ("Henry the Eighth", "World War Two",
+  "Rocky Four"). On 188 labelled tokens across 26 subjects, every token is read
+  correctly or acceptably and about 94% in the most natural way, against 37% with
+  the fixed rules alone. Both voices benefit.
+
+## Math & calculations
+
+Jarvis answers self-contained math **deterministically, before any retrieval or
+LLM call**. A dedicated calculator lane parses the question, computes the result
+with Python `Decimal`, and returns it directly. There is no model in this path,
+so the arithmetic is **exact and reproducible** (no hallucinated numbers) and
+costs no retrieval or generation time. Anything that is not self-contained math
+falls through to the normal RAG pipeline unchanged — not every RAG assistant
+does this, so it is worth knowing the lane exists.
+
+What it handles, by category:
+
+- **Arithmetic** — add, subtract, multiply, divide, and multi-step expressions,
+  in symbols (`+ - * / %`) or words (`plus`, `times`, `product of`, ...).
+- **Percentages** — percent *of* a value, an unknown *rate* (`30 is what percent
+  of 80?`), percent *change* between two numbers, and applying a rate *to* a base
+  (increase / decrease / discount).
+- **Statistics** — mean, median, mode, and both sample and population variance /
+  standard deviation (the answer states which estimator ran).
+- **Probability** — finite equally-likely experiments (an N-sided die, a coin),
+  conditioned events (even/odd, greater/less than, at least/at most), and exact
+  binomial probabilities.
+- **Ratios & proportions** — simplify to lowest terms, solve a proportion for its
+  unknown (colon or `is to ... as` form, unknown in any position), and divide a
+  quantity by a ratio.
+- **Finance & business** — three families: **interest and time value** (simple
+  and compound interest, future and present value, fixed-rate loan amortization,
+  effective annual rate, rule-of-70/72 doubling time); **growth and return** (ROI,
+  CAGR); and **pricing** (markup and margin, sales-tax / tip totals, discounts and
+  original-price recovery, break-even quantity, straight-line depreciation). Each
+  states the rate, term, or unit it used, so the result is self-explanatory.
+
+Conversational and format-aware:
+
+- **Follow-ups reuse the previous answer.** After a result, `Divide that by 4 and
+  take away 27%` continues from the verified value — no need to restate the base.
+- **Operator words and symbols are equivalent**, including `%` vs `percent`, and a
+  misspelled operator gets a `Did you mean ...?` suggestion when the correction
+  actually computes.
+- **Currency-aware.** A value written as money (`$50,000`, `500 dollars`) is
+  answered as money and spoken as dollars and cents; magnitude shorthand is
+  understood (`$1.5M`, `5k`) and scales read naturally (`$4 million`). The currency
+  carries across follow-up turns; plain numbers stay plain.
+
+The lane is deliberately **domain-agnostic and conservative**: any question that
+mentions a document, report, or file is left to retrieval, so the calculator can
+never hijack a corpus lookup.
