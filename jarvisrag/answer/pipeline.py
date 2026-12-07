@@ -37,6 +37,7 @@ from jarvisrag.answer.verdicts import (
     ANSWER_UNANSWERED,
 )
 from jarvisrag.answer.fallbacks import _answer_from_general_knowledge, _evidence_present_fallback
+from jarvisrag.answer.identity import answer_about_self
 from jarvisrag.answer.synthesis import _answer_with_review_loop, _author_from_evidence
 from jarvisrag.answer.clarify import _clarifying_question_from_evidence, _dead_end_response
 from jarvisrag.answer.display import _format_response_for_display, _home_files_in_evidence
@@ -151,8 +152,9 @@ def _understand(user_query: str, prior: dict[str, object], runtime: QueryRuntime
 
 def _direct_answer(turn: Turn, runtime: QueryRuntime) -> tuple[str, dict[str, object]] | None:
     """Answers that need no evidence retrieval: a calculation, a suggested fix for
-    a misspelled calculation, a scan of the corpus or of one source, and the
-    legacy chat mode. Returns (printed text, turn record), or None to continue."""
+    a misspelled calculation, a scan of the corpus or of one source, a question
+    about Jarvis itself, and the legacy chat mode. Returns (printed text, turn
+    record), or None to continue."""
     user_query, last_turn = turn.user_query, turn.prior
 
     calculation = solve_math_query(user_query, last_turn)
@@ -190,6 +192,11 @@ def _direct_answer(turn: Turn, runtime: QueryRuntime) -> tuple[str, dict[str, ob
             _format_response_for_display(turn.response_text, runtime.home_excluded_files),
             turn.record(evidence_lines=[]),
         )
+
+    about_me = answer_about_self(turn.effective_query, getattr(runtime, "llm", None))
+    if about_me is not None:
+        turn.response_text = about_me
+        return turn.response_text, turn.record(evidence_lines=[])
 
     if runtime.response_mode == "chat":
         if runtime.doc_chat_engine is None:

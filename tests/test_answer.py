@@ -451,6 +451,50 @@ class GeneralKnowledgeFallbackTests(unittest.TestCase):
         self.assertIn("1945", out)
 
 
+class SelfIdentityTests(unittest.TestCase):
+    def test_questions_about_the_assistant_are_answered_from_its_description(self):
+        from jarvisrag.answer.identity import answer_about_self
+
+        def model(*replies):
+            llm = Mock()
+            llm.chat.side_effect = [Mock(message=Mock(content=r)) for r in replies]
+            return llm
+
+        llm = model("1", "My name is Jarvis. How can I help you?")
+        self.assertEqual(answer_about_self("What should I call you?", llm, "Jarvis: a local assistant."),
+                         "My name is Jarvis. How can I help you?")
+        self.assertIn("Jarvis: a local assistant.", llm.chat.call_args[0][0][0].content)
+        # Not about the assistant: one routing call, no answer.
+        llm = model("NONE")
+        self.assertIsNone(answer_about_self("What is the name on my W-2?", llm, "d"))
+        self.assertEqual(llm.chat.call_count, 1)
+        # Routed here but about the user, or a failing model: the normal pipeline answers.
+        self.assertIsNone(answer_about_self("What is my name?", model("1", "NOT_ABOUT_ME"), "d"))
+        failing = Mock()
+        failing.chat.side_effect = RuntimeError("down")
+        self.assertIsNone(answer_about_self("Who are you?", failing, "d"))
+        self.assertIsNone(answer_about_self("Who are you?", None, "d"))
+
+    def test_the_description_is_the_readme_introduction_and_highlights(self):
+        import tempfile
+        from jarvisrag.answer.identity import self_description
+
+        readme = (
+            "# Project\n\nA local assistant that reads\nyour files.\n\n"
+            "**Quick start:** `uv run python app.py` — see [Install](docs/install.md).\n\n"
+            "## Highlights\n\n- **Runs locally.** Models run\n  on your machine.\n- **Reads PDFs.** See [OCR](docs/ocr.md).\n\n"
+            "## Run\n\n```bash\nuv run python app.py\n```\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "README.md")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(readme)
+            self.assertEqual(
+                self_description(path),
+                "A local assistant that reads your files.\n- Runs locally. Models run on your machine.\n- Reads PDFs. See OCR.",
+            )
+
+
 class SynthesisBoundedOutputTests(unittest.TestCase):
     """The synthesis prompt always carries the bounded-output directive (the fix
     for the runaway 'Synthesizing 10m00s' -> empty -> raw-dump)."""

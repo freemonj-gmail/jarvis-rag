@@ -90,6 +90,16 @@ not trigger re-embedding.
 
 Jarvis keeps lightweight conversational state across turns in a single session:
 
+- **Knows itself.** A question about Jarvis ("What is your name?", "Who am I talking
+  to?", "What can you do?") is recognised by meaning, with the same routing step that
+  chooses MCP sources, and answered in the first person from the README's
+  introduction and Highlights, so the answer follows the documentation. "What is
+  your name?" gets "My name is Jarvis. How can I help you?"; "What are you?" gets a
+  short, plain-language list of abilities. A question about the user ("What is my
+  name?") is not caught; if one is routed here anyway, the answer step declines it
+  and the normal pipeline answers. On 64 labelled questions (20 held out from
+  tuning), every one was handled correctly. The check adds about 0.1 s to other
+  questions; a self answer takes about 0.6 s.
 - **Follow-ups understood by meaning.** The model judges whether each new message
   continues the previous exchange or starts a new question, so "How long did **he**
   work **there**?" and a short "And for heads of household?" carry the previous
