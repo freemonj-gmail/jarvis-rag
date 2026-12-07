@@ -254,14 +254,14 @@ def _load_image_documents(input_dir: str, llm) -> tuple[list, object | None]:
             img_chat_engine = img_index.as_chat_engine(chat_mode="condense_plus_context", llm=llm)
         print(f"Successfully processed {len(img_docs)} images")
         if img_docs:
-            print("Image extraction details:")
+            debug_print("Image extraction details:")
             for idx, doc in enumerate(img_docs, start=1):
                 file_name = doc.metadata.get("file_name", "<unknown>")
                 extracted_by = doc.metadata.get("extracted_by", "unknown")
                 excerpt = doc.text.replace("\n", " ")
                 if len(excerpt) > 180:
                     excerpt = excerpt[:180].rstrip() + "..."
-                print(f"  {idx}. {file_name} [{extracted_by}] -> {excerpt}")
+                debug_print(f"  {idx}. {file_name} [{extracted_by}] -> {excerpt}")
         return img_docs, img_chat_engine
     except Exception as e:
         print(f"Warning: Error processing images: {e}")
