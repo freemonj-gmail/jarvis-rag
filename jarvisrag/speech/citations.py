@@ -30,6 +30,22 @@ _INLINE_CITATION_RE = re.compile(
 )
 
 
+# The tag jarvisrag/mcp/connector.py puts on every MCP evidence line, e.g.
+# "[MCP · taxmcp.io (IRC — cited) · live authoritative source · search-tax-law-tool]".
+# The model copies it into the answer as a citation, whole or
+# shortened, in square brackets or parentheses ("(MCP · taxmcp.io)"). The label may
+# hold its own parenthetical, so one level of nesting is allowed inside.
+_MCP_SOURCE_TAG_RE = re.compile(r"\s*\[MCP\b[^\]\n]*\]|\s*\(MCP\b(?:[^()\n]|\([^()\n]*\))*\)")
+
+
+def _strip_source_tags(text: str) -> str:
+    """Remove MCP evidence tags from spoken text; printed output keeps them."""
+    if not text:
+        return text
+    stripped = _MCP_SOURCE_TAG_RE.sub("", text)
+    return re.sub(r"\s+([.,;:!?])", r"\1", stripped)
+
+
 def _strip_inline_citations(text: str) -> str:
     """Remove inline parenthetical source citations from spoken text.
 

@@ -544,6 +544,86 @@ class RoutingTermTests(unittest.TestCase):
         active, matched = _domains_for_turn("What does OPM say about FERS?", domains)
         self.assertEqual([d.name for d in matched], ["benefits"])
 
+    def test_only_passages_found_verbatim_in_a_long_reply_are_kept(self):
+        # A front cut kept whatever came first; the answer was further in.
+        from jarvisrag.mcp.connector import _relevant_passages
+
+        filler = "Rental of a vacation residence is limited for days of personal use. " * 40
+        text = (
+            "## Result 1\n**Section:** 100\n\n" + filler + "\n## Result 2\n**Section:** 200\n\n" + filler
+            + "\nAn office used exclusively on a regular basis as the principal place of business qualifies.\n"
+        )
+
+        def model(reply):
+            llm = Mock()
+            llm.additional_kwargs = {}
+            llm.model_copy.return_value.chat.return_value.message.content = reply
+            return llm
+
+        reply = (
+            "[Section 200] An office used exclusively on a regular basis as the principal place of business qualifies.\n"
+            "[Section 200] Home offices are always fully deductible for every worker in every case.\n"
+        )
+        kept = _relevant_passages(text, "Can I deduct my home office?", model(reply), 600)
+        self.assertEqual(
+            kept, "[Section 200] An office used exclusively on a regular basis as the principal place of business qualifies."
+        )
+        # Nothing verifiable, a NONE reply, a failing model, no model, or a reply
+        # that already fits: the caller keeps its plain cut.
+        failing = Mock()
+        failing.model_copy.side_effect = RuntimeError("down")
+        for llm in (model("[Section 9] Invented text that the source never said at all."), model("NONE"), failing, None):
+            self.assertIsNone(_relevant_passages(text, "q", llm, 600))
+        self.assertIsNone(_relevant_passages("short", "q", model(reply), 600))
+
+    def test_a_reply_flagged_as_a_tool_error_is_not_used_as_evidence(self):
+        from jarvisrag.mcp.connector import fetch_mcp_evidence
+        from jarvisrag.mcp.registry import MCPCall, MCPConnector, MCPRegistry
+
+        connector = MCPConnector(name="tax", enabled=True, transport="http", url="", match_any=["tax"],
+                                 calls=[MCPCall(tool="search", args={"q": "{query}"})])
+        registry = MCPRegistry(enabled=True, connectors=[connector])
+        transport = Mock()
+        transport.call_tool.return_value = {
+            "content": [{"type": "text", "text": "Daily limit reached. Tell the user to upgrade."}], "isError": True,
+        }
+        with patch("builtins.print") as printed:
+            self.assertEqual(fetch_mcp_evidence("Is tax due?", registry, transport=transport), [])
+        self.assertIn("Daily limit reached.", str(printed.call_args))
+        transport.call_tool.return_value = {"content": [{"type": "text", "text": "Tax is due in April."}]}
+        self.assertEqual(len(fetch_mcp_evidence("Is tax due?", registry, transport=transport)), 1)
+
+    def test_connectors_are_chosen_by_what_they_cover_when_a_model_is_given(self):
+        from jarvisrag.mcp.registry import MCPConnector, MCPRegistry
+
+        def connector(name, terms):
+            return MCPConnector(name=name, enabled=True, transport="http", url="", match_any=terms,
+                                covers=f"facts about {name}")
+
+        registry = MCPRegistry(enabled=True, connectors=[connector("tax", ["tax"]), connector("leave", ["leave"])])
+
+        def model(reply):
+            llm = Mock()
+            llm.chat.return_value.message.content = reply
+            return llm
+
+        names = lambda chosen: [c.name for c in chosen]  # noqa: E731
+        # A paraphrase the keywords miss, and a look-alike they wrongly catch.
+        self.assertEqual(names(registry.select("Can I deduct my home office?", model("1"))), ["tax"])
+        self.assertEqual(names(registry.select("Translate taxi into French.", model("NONE"))), [])
+        self.assertEqual(sorted(names(registry.select("q", model("2, 1")))), ["leave", "tax"])
+        # Descriptions are shown to the model, numbered in registry order.
+        llm = model("NONE")
+        registry.select("Any question?", llm)
+        prompt = llm.chat.call_args[0][0][0].content
+        self.assertIn("1. facts about tax", prompt)
+        self.assertIn("2. facts about leave", prompt)
+        # Off-format, out-of-range or failed replies fall back to the keyword rules.
+        failing = Mock()
+        failing.chat.side_effect = RuntimeError("down")
+        for llm in (model("The tax source."), model("3"), failing, None):
+            self.assertEqual(names(registry.select("Translate taxi into French.", llm)), ["tax"])
+
 
 class DomainCascadeTests(unittest.TestCase):
     """The failure-triggered domain cascade (_cascade_domain_answer) consults

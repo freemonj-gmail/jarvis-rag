@@ -16,6 +16,7 @@
       "auth": "bearer",
       "auth_env": "TRUTHIFY_MCP_TOKEN",
       "source_label": "Truthify (account/market data)",
+      "covers": "The user's own investment and retirement accounts held at financial institutions: balances, holdings, transactions, statements, dividends and cost basis.",
       "precedence": 200,
       "match_any": [
         "prudential",
@@ -49,7 +50,8 @@
       "url": "https://app.taxmcp.io/mcp",
       "auth": "oauth",
       "oauth_scope": "mcp:use",
-      "source_label": "taxmcp.io (IRC/Treasury Regs/IRS — cited)",
+      "source_label": "taxmcp.io (IRC — cited)",
+      "covers": "U.S. federal tax law as written in the Internal Revenue Code: the rules on income tax, deductions, credits, filing requirements, withholding, capital gains, and the tax rules and contribution limits of tax-advantaged accounts.",
       "precedence": 150,
       "match_any": [
         "irs",
@@ -90,6 +92,7 @@
       "url": "",
       "auth": "none",
       "source_label": "eCFR (Code of Federal Regulations, Title 5 — cited, unofficial)",
+      "covers": "U.S. federal regulations for federal employees (Title 5 of the Code of Federal Regulations): federal pay and leave, the FERS and CSRS retirement systems and their annuities, survivor and disability benefits, the Thrift Savings Plan, and federal employee health and life insurance.",
       "precedence": 140,
       "max_chars_per_result": 8000,
       "match_any": [

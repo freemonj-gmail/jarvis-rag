@@ -38,6 +38,7 @@ guard and external-content sanitizing); this module fetches the evidence.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
 from jarvisrag.config import debug_print
@@ -69,6 +70,69 @@ def _result_to_text(result: dict[str, Any]) -> str:
     return ""
 
 
+# A source can return far more than fits in the evidence (taxmcp.io: ~35,000
+# characters of statute for one question), and the passage the question needs can
+# sit anywhere in it. Cutting at the front kept whatever came first: for a
+# home-office question that was rental and travel rules, while "principal place of
+# business" sat in the second result. The model reads the whole reply and copies
+# the passages that answer the question; only text found verbatim in the reply is
+# kept, so nothing it writes itself can pass as source evidence.
+_PASSAGES_PROMPT = (
+    "Below is the text a reference source returned for a user's question.\n"
+    "Copy, word for word, every passage of it that helps answer the question. Put each passage on its own "
+    "line, starting with the section or heading it belongs to in square brackets, e.g. [Section 12(b)]. "
+    "Copy only text that appears below; do not summarize, explain or add anything. "
+    "If no passage helps, reply NONE.\n\n"
+    "Question: {question}\n\nText:\n{text}\n\nPassages:"
+)
+_MIN_PASSAGE_CHARS = 40
+
+
+def _comparable(text: str) -> str:
+    text = text.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    text = text.replace("\u2014", "-").replace("\u2013", "-")
+    return " ".join(re.sub(r"[*#_`]", " ", text).lower().split())
+
+
+def _relevant_passages(text: str, question: str, llm_client: Any, max_chars: int) -> Optional[str]:
+    """The passages of ``text`` the model judges relevant to ``question``, each
+    verified to appear in ``text``, within ``max_chars``. None when the text
+    already fits, no model is given, the model fails, or nothing verifiable is
+    returned -- the caller then keeps its plain cut."""
+    if llm_client is None or not question or len(text) <= max_chars:
+        return None
+    from llama_index.core.llms import ChatMessage, MessageRole
+
+    try:
+        options = dict(getattr(llm_client, "additional_kwargs", None) or {})
+        options["num_predict"] = max(256, max_chars // 2)
+        reader = llm_client.model_copy(update={"additional_kwargs": options})
+        prompt = _PASSAGES_PROMPT.format(question=" ".join(question.split()), text=text)
+        reply = reader.chat([ChatMessage(role=MessageRole.USER, content=prompt)]).message.content or ""
+    except Exception as exc:  # noqa: BLE001 - the plain cut still works
+        debug_print(f"[mcp] Passage extraction failed ({type(exc).__name__}); keeping the plain cut.")
+        return None
+    source = _comparable(text)
+    kept, used = [], 0
+    for line in reply.splitlines():
+        line = line.strip()
+        heading, body = "", line
+        found = re.match(r"\[([^\]]{1,80})\]\s*(.+)", line)
+        if found:
+            heading, body = found.group(1).strip(), found.group(2).strip()
+        if len(body) < _MIN_PASSAGE_CHARS or _comparable(body) not in source:
+            continue
+        passage = f"[{heading}] {body}" if heading else body
+        if used + len(passage) + 1 > max_chars:
+            continue
+        kept.append(passage)
+        used += len(passage) + 1
+    if not kept:
+        debug_print("[mcp] Passage extraction found nothing verifiable; keeping the plain cut.")
+        return None
+    return "\n".join(kept)
+
+
 def _substitute_args(args: dict[str, Any], query: str, keywords: Optional[str] = None) -> dict[str, Any]:
     """Fill placeholders in a call's argument template.
 
@@ -90,6 +154,7 @@ def fetch_mcp_evidence(
     registry: Optional[MCPRegistry],
     transport: Optional[MCPTransport] = None,
     search_terms: Optional[str] = None,
+    llm_client: Any = None,
 ) -> list[str]:
     """Pull evidence lines from every connector that matches ``query``.
 
@@ -100,7 +165,8 @@ def fetch_mcp_evidence(
     so a failed MCP pull never breaks the turn."""
     if not registry or not registry.active():
         return []
-    selected = registry.select(query)
+    # With a model, connectors are chosen by what their descriptions cover.
+    selected = registry.select(query, llm_client)
     if not selected:
         return []
 
@@ -136,15 +202,23 @@ def fetch_mcp_evidence(
                     result = active_transport.call_tool(
                         connector.url, token, call.tool, arguments, registry.timeout_seconds
                     )
-                text = _sanitize_external_text(
-                    _result_to_text(result), connector.max_chars or registry.max_chars_per_result
-                )
+                raw_text = _result_to_text(result)
+                # A tool error (e.g. a used-up daily quota) is not evidence.
+                if isinstance(result, dict) and result.get("isError"):
+                    reason = re.split(r"(?<=[.!?])\s", raw_text.strip(), maxsplit=1)[0][:160]
+                    raise RuntimeError(f"the source reported an error: {reason or 'no detail'}")
+                limit = connector.max_chars or registry.max_chars_per_result
+                excerpt = _relevant_passages(raw_text, query, llm_client, limit)
+                text = _sanitize_external_text(excerpt or raw_text, limit)
                 if text:
                     label = connector.source_label or connector.name
                     lines.append(
                         f"[MCP · {label} · live authoritative source · {call.tool}] {text}"
                     )
-                    debug_print(f"[mcp] {connector.name}:{call.tool} returned {len(text)} chars.")
+                    debug_print(
+                        f"[mcp] {connector.name}:{call.tool} returned {len(raw_text)} chars; kept {len(text)}"
+                        f"{' (passages the model found relevant)' if excerpt else ''}."
+                    )
                 else:
                     debug_print(f"[mcp] {connector.name}:{call.tool} returned no text content.")
             except Exception as exc:

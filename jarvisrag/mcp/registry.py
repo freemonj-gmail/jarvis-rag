@@ -65,6 +65,7 @@ class MCPConnector:
     env: dict[str, str] = field(default_factory=dict)   # stdio: extra environment variables for the child
     match_any: list[str] = field(default_factory=list)   # case-insensitive terms, matched from the start of a word
     match_regex: Optional[str] = None
+    covers: str = ""                    # plain-language description of the facts this source holds (routing by meaning)
     calls: list[MCPCall] = field(default_factory=list)
     source_label: str = ""              # human label cited in evidence/References
     precedence: int = 100               # higher = more authoritative / injected first
@@ -98,13 +99,63 @@ class MCPRegistry:
         """True only if the layer is enabled AND at least one connector is on."""
         return self.enabled and any(c.enabled for c in self.connectors)
 
-    def select(self, query: str) -> list[MCPConnector]:
-        """Enabled connectors whose routing rules fire for ``query``,
-        most-authoritative first."""
+    def select(self, query: str, llm_client: Any = None) -> list[MCPConnector]:
+        """Enabled connectors that apply to ``query``, most-authoritative first.
+
+        Chosen by meaning when a model is given and every enabled connector
+        describes what it ``covers``: keyword lists miss paraphrases ("Can I
+        deduct ...") and fire on look-alikes ("credit card", "taxi"). The
+        keyword rules remain the fallback when the model is unavailable or
+        replies off-format."""
         if not self.active():
             return []
-        chosen = [c for c in self.connectors if c.enabled and c.matches(query)]
+        live = [c for c in self.connectors if c.enabled]
+        chosen = None
+        if llm_client is not None and all(c.covers for c in live):
+            picked = route_by_meaning(query, [c.covers for c in live], llm_client)
+            if picked is not None:
+                chosen = [live[i] for i in picked]
+        if chosen is None:
+            chosen = [c for c in live if c.matches(query)]
         return sorted(chosen, key=lambda c: c.precedence, reverse=True)
+
+
+_ROUTING_PROMPT = (
+    "You choose which information sources to consult for a user's question. Each source is "
+    "described by the kind of facts it holds.\n\n"
+    "Sources:\n{sources}\n\n"
+    "Question: {question}\n\n"
+    "Choose a source only when answering the question needs facts of the kind that source holds. "
+    "Choose none when no source holds the facts the question needs.\n"
+    "Reply with the numbers of the chosen sources separated by commas, or NONE. Reply with nothing else."
+)
+
+
+def route_by_meaning(question: str, descriptions: list[str], llm_client: Any) -> Optional[list[int]]:
+    """Indexes of the sources whose described facts the question needs, judged
+    by the model; None when the model fails or replies off-format, so the
+    caller can fall back to its own rules."""
+    if not question or not descriptions:
+        return []
+    from llama_index.core.llms import ChatMessage, MessageRole
+
+    listed = "\n".join(f"{n}. {text}" for n, text in enumerate(descriptions, 1))
+    prompt = _ROUTING_PROMPT.format(sources=listed, question=" ".join(question.split()))
+    try:
+        reply = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        content = " ".join((reply.message.content or "").split())
+    except Exception as exc:
+        debug_print(f"[mcp] Routing by meaning failed ({type(exc).__name__}); using keyword rules.")
+        return None
+    if re.fullmatch(r"(?i)none\.?", content):
+        return []
+    if not re.fullmatch(r"\d+(\s*,\s*\d+)*\.?", content):
+        debug_print(f"[mcp] Routing reply off-format ({content[:40]!r}); using keyword rules.")
+        return None
+    picked = sorted({int(n) - 1 for n in re.findall(r"\d+", content)})
+    if any(i < 0 or i >= len(descriptions) for i in picked):
+        return None
+    return picked
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +221,7 @@ def _connector_from_dict(entry: dict[str, Any]) -> MCPConnector:
         env={str(k): str(v) for k, v in (entry.get("env", {}) or {}).items()},
         match_any=[str(t) for t in entry.get("match_any", [])],
         match_regex=entry.get("match_regex"),
+        covers=" ".join(str(entry.get("covers", "")).split()),
         calls=calls,
         source_label=str(entry.get("source_label", entry.get("name", ""))),
         precedence=int(entry.get("precedence", 100)),

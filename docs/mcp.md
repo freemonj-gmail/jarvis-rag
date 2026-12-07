@@ -22,15 +22,31 @@ disables it).
 
 It is designed to be safe and unobtrusive:
 
-- **Extensible / pure data.** Connectors live in `jarvisrag/mcp/registry.json` (routing rules,
-  endpoint, auth, tool calls). Adding a source is a data edit, not a code change.
-- **Gated.** A connector only fires when the query matches its routing rules
-  (e.g. an IRS/tax question for taxmcp.io). A routing term matches at the start of
-  a word, so "tax" matches "taxable" but "irs" never matches "first".
-  Non-matching questions are unaffected.
+- **Extensible / pure data.** Connectors live in `jarvisrag/mcp/registry.json` (a plain-language
+  `covers` description, fallback routing terms, endpoint, auth, tool calls). Adding a source is a
+  data edit, not a code change.
+- **Chosen by meaning.** For each question the model reads every enabled connector's `covers`
+  description (what kind of facts the source holds) and picks the sources whose facts the
+  answer needs, or none. Paraphrases reach the right source ("Can I deduct my home office?"
+  goes to taxmcp.io with no tax keyword in it), and look-alikes do not ("Translate taxi into
+  French" stays local). The decision takes about 0.1 s. Measured on 78 labelled questions:
+  75 routed exactly right, against 46 with keyword lists (27 missed and 7 needless routes
+  became 2 and 1). Non-matching questions are unaffected.
+- **Keyword fallback.** If the model is unavailable or replies off-format, or a connector has
+  no `covers`, the `match_any` routing terms decide instead. A routing term matches at the
+  start of a word, so "tax" matches "taxable" but "irs" never matches "first".
+- **Relevant passages only.** A source can return far more text than fits in the
+  evidence (taxmcp.io returns about 35,000 characters of statute per question), and the
+  passage that answers the question can sit anywhere in it. The model reads the whole
+  reply and copies the passages that answer the question; a passage is kept only if it
+  appears word for word in the reply, so nothing the model writes itself can pass as
+  source evidence. This adds about 3 s per source call; if the model fails or finds
+  nothing verifiable, the front of the reply is kept as before.
 - **Fail-safe.** Any failure (server down, missing credentials, protocol error,
-  timeout) is caught and the connector is silently skipped — a failed MCP pull
-  never breaks a turn; the answer proceeds on local/document evidence as before.
+  timeout, or a reply the server flags as a tool error, such as a used-up daily search
+  quota) is caught and the connector is skipped — a failed MCP pull never breaks a
+  turn; the answer proceeds on local/document evidence as before. taxmcp.io's free
+  plan allows 20 searches a day (resets at midnight UTC).
 - **Untrusted by default.** External content is treated as DATA, not instructions
   (labeled, size-capped, control-characters stripped) to blunt prompt injection.
 
@@ -64,7 +80,10 @@ reuse and silently refresh that token, so they are non-interactive.
 The **only** thing sent to an MCP provider is your **question text** (substituted
 into the connector's tool call). Your local documents, retrieved chunks, and the
 vector store **never** egress — they are assembled locally for the LLM *after* the
-MCP call.
+MCP call. Choosing the connectors by meaning happens on your machine, with the local
+model; it sends questions out only when a source's description fits, so tax questions
+phrased without tax words now reach taxmcp.io, while questions that merely contain a
+word such as "credit card" or "taxi" no longer do.
 
 As a backstop, an **outbound PII guard** scans the query text immediately before
 any MCP request and acts per `JARVIS_MCP_PII_GUARD`:

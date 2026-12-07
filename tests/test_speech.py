@@ -68,6 +68,43 @@ class SpeechContextTests(unittest.TestCase):
         llm = self._FakeLLM('{"1|ct.": "carat", "2|1903": "nineteen oh three"}')
         self.assertEqual(_resolve_spoken_tokens("A 2 ct. stone.", llm), "A 2 ct. stone.")
 
+    def test_mcp_source_tags_are_not_spoken_and_typesetter_quotes_become_plain(self):
+        from jarvisrag.speech import _spoken_response_text
+
+        answer = (
+            "A home office must be used ``regularly and exclusively'' for business "
+            "[MCP · example.org (Statutes — cited) · live authoritative source · search-tool]. "
+            "The cap is ''5,000'' under section 401(k)'' (MCP · example.org). "
+            "It applies (MCP · example.org (Statutes — cited))."
+        )
+        self.assertEqual(
+            _spoken_response_text(answer),
+            'A home office must be used "regularly and exclusively" for business. '
+            'The cap is "5,000" under section 401(k)". It applies.',
+        )
+
+    def test_a_double_mark_after_a_number_is_read_as_inches(self):
+        from jarvisrag.speech import _spoken_response_text
+
+        cases = {
+            "It comes with 20'' tires.": "It comes with 20 inch tires.",
+            "It has 20\u2019\u2019 Induction Wheels.": "It has 20 inch Induction Wheels.",
+            "It has 20 \u2019\u2019 wheels and 19\u2032\u2032 rims.": "It has 20 inch wheels and 19 inch rims.",
+            "He said \u2018\u2018call me\u2019\u2019 and \u201cdon\u2019t\u201d.": 'He said "call me" and \u201cdon\u2019t\u201d.',
+            'It comes with 20" wheels.': "It comes with 20 inch wheels.",
+            "It comes with 20 '' tires.": "It comes with 20 inch tires.",
+            "The screen is 15\u2033.": "The screen is 15 inches.",
+            "The wheels are 21''.": "The wheels are 21 inches.",
+            'The door is 6\'8" tall.': "The door is 6 feet 8 inches tall.",
+            "The lot is 40\u2032 wide.": "The lot is 40 feet wide.",
+            # A mark that closes a quotation opened earlier stays a quotation mark.
+            'The memo says "pay 20" today.': 'The memo says "pay 20" today.',
+            # Years and decades keep their apostrophes.
+            "Music of the '90s and 2026's budget.": "Music of the '90s and 2026's budget.",
+        }
+        for written, spoken in cases.items():
+            self.assertEqual(_spoken_response_text(written), spoken, written)
+
     def test_message_ids_cited_from_source_labels_are_not_spoken(self):
         from jarvisrag.speech import _spoken_response_text
 

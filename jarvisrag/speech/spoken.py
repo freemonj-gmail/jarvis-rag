@@ -9,7 +9,50 @@ from jarvisrag.speech.citations import (
     _strip_inline_citations,
     _strip_label_citations,
     _strip_source_filenames_for_speech,
+    _strip_source_tags,
 )
+
+
+# Quotation marks and the inch mark share characters: a double mark right after a
+# number is the inch sign ("20'' tires", "20’’ wheels", "a 15" screen") unless it
+# closes a quotation opened earlier on the line (''5,000''). Documents write it
+# with straight, curly or prime characters, so every form is covered. Typesetter
+# quotes (``like this'') become plain quotation marks: Chatterbox garbles the words
+# after backticks.
+_QUOTE_OR_INCH_RE = re.compile(r"``|''|\u2019\u2019|\u2018\u2018|\u2032\u2032|\"|\u201c|\u201d|\u2033")
+_INCH_MARKS = ("''", "\u2019\u2019", "\u2032\u2032", '"', "\u201d", "\u2033")
+_OPENING_MARKS = ("``", "\u2018\u2018", "\u201c")
+_FEET_AND_INCHES_RE = re.compile(r"(\d)['\u2019\u2032]\s?(\d+)(?=\s?(?:''|\u2019\u2019|\u2032\u2032|\"|\u201d|\u2033))")
+_FEET_PRIME_RE = re.compile(r"(\d)\s?\u2032(?!\u2032)")
+
+
+def _plain_quote_marks(text: str) -> str:
+    """Say measurement marks as words and turn typesetter quotes into plain ones."""
+    text = _FEET_AND_INCHES_RE.sub(r"\1 feet \2", text)
+    text = _FEET_PRIME_RE.sub(r"\1 feet", text)
+    pieces, last, quote_open = [], 0, False
+    for match in _QUOTE_OR_INCH_RE.finditer(text):
+        mark, before = match.group(), text[: match.start()]
+        after_number = re.search(r"\d\s?$", before) is not None
+        if mark == "\u2033" or (after_number and not quote_open and mark in _INCH_MARKS):
+            number = re.search(r"(\d[\d,.]*)\s?$", before).group(1) if after_number else ""
+            word_follows = re.match(r"\s*[A-Za-z]", text[match.end():]) is not None
+            # "20 inch tires" before a word, but "6 feet 8 inches tall".
+            compound = re.search(r"\bfeet\s\d+\s?$", before) is not None
+            unit = "inch" if (word_follows and not compound) or number == "1" else "inches"
+            pieces += [before[last:].rstrip(), f" {unit}"]
+        else:
+            if mark in _OPENING_MARKS:
+                quote_open = True
+            elif mark == "\u201d":
+                quote_open = False
+            else:
+                quote_open = not quote_open
+            plain = '"' if mark in ("``", "''", "\u2019\u2019", "\u2018\u2018", "\u2032\u2032") else mark
+            pieces += [before[last:], plain]
+        last = match.end()
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 def _speech_text_for_response(response_text: str) -> str:
@@ -121,6 +164,8 @@ def _spoken_response_text(response_text: str, source_labels: Iterable[str] = ())
         # and keeps the citations intact.
         line = _strip_inline_citations(line)
         line = _strip_label_citations(line, label_words)
+        line = _strip_source_tags(line)
+        line = _plain_quote_marks(line)
         cleaned_lines.append(line)
 
     # Collapse runs of blank lines so the speech engine doesn't insert

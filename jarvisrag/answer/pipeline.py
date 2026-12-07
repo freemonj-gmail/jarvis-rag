@@ -295,7 +295,7 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
         mcp_anchors = _query_anchor_terms(effective_user_query, mcp_terms)
         mcp_keywords = " ".join((mcp_anchors + _query_topic_terms(mcp_terms, mcp_anchors))[:4])
         turn.mcp_evidence = fetch_mcp_evidence(
-            effective_user_query, runtime.mcp_registry, search_terms=mcp_keywords
+            effective_user_query, runtime.mcp_registry, search_terms=mcp_keywords, llm_client=runtime.llm
         )
     # Combine the three tiers under ONE global ceiling. MCP is prepended so it
     # outranks the local corpus and the model's general knowledge; domain is
