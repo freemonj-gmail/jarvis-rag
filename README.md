@@ -9,7 +9,8 @@ parsing, on-device OCR, a Milvus / local vector store, and optional text-to-spee
 
 - **Runs locally.** The language model (Ollama), the embedding model, OCR,
   the vector store and the voice all run on your machine, and your documents never
-  leave it.
+  leave it. Jarvis never needs or asks for Full Disk Access, and you should
+  [never grant it to any AI tool](docs/domains-and-sync.md#full-disk-access-keep-it-with-you-not-with-any-ai).
 - **Reads almost any document.** PDF, Word, Excel, PowerPoint, images and Apple Mail,
   with a confidence-routed OCR pipeline (Apple Vision on macOS) for scanned pages.
 - **Hybrid search.** Keyword (BM25) and vector search run on every question and are

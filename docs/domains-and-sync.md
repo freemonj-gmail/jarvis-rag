@@ -60,12 +60,13 @@ make docs-refresh ARGS="--set mail"       # a single named set
 `--type` selects sets by their `type` field, so `--type remote` covers every
 downloaded corpus — including any added later — without naming them one by one.
 That split matters on macOS: only a `type: "mail"` set reads the protected
-`~/Library/Mail` and therefore needs Full Disk Access granted to the terminal,
-while `--type remote` needs no special permission. Refreshing the two from
-different terminals is expected. `--force` re-downloads regardless of the cached
-hash/ETag, and `--config` points at an alternate recipe. Before refreshing, each
-set prints when it was last refreshed and how many documents changed then
-(kept in a `.docsync_last_refresh.json` beside the set's files).
+`~/Library/Mail` and therefore needs Full Disk Access granted to the terminal
+you run it from (see below), while `--type remote` needs no special permission.
+Refreshing the two from different terminals is expected. `--force` re-downloads
+regardless of the cached hash/ETag, and `--config` points at an alternate recipe.
+Before refreshing, each set prints when it was last refreshed and how many
+documents changed then (kept in a `.docsync_last_refresh.json` beside the set's
+files).
 
 It downloads each declared document into its `corpus_dir`, compares the new bytes
 against the on-disk copy by SHA-256, and **rewrites only when the content changed**
@@ -75,6 +76,31 @@ the server supports it, a conditional `ETag` / `Last-Modified` request avoids
 re-downloading unchanged files entirely; a small state sidecar tracks those
 validators. Because a rewrite happens only on real change, the domain index's
 delta-sync then re-embeds just the documents that moved.
+
+### Full Disk Access: keep it with you, not with any AI
+
+Full Disk Access lets a program read everything on your Mac: mail, messages,
+browser data, other apps' files and their stored tokens. Grant it carefully:
+
+- **Jarvis never needs it and will never ask for it.** Answering questions,
+  indexing, and reading email attachments all work from the copies the mail
+  refresh stages, without Full Disk Access.
+- **Only the mail refresh needs it**, to copy messages out of `~/Library/Mail`.
+  Grant Full Disk Access to the one terminal app you type in yourself (for
+  example Terminal), and run `make docs-refresh ARGS="--type mail"` there
+  yourself.
+- **Switch it off again when the refresh is done.** The permission belongs to
+  the terminal app and stays on until you remove it, so every later command in
+  that terminal could read your whole disk. In System Settings → Privacy &
+  Security → Full Disk Access, turn the terminal's switch off once the refresh
+  finishes, and back on only for the next refresh. (Quit and reopen the terminal
+  after either change; macOS applies it to newly started sessions.)
+- **Never grant Full Disk Access to an AI tool**: not to Jarvis, an AI coding
+  assistant, a code editor whose built-in terminal an AI agent drives, or any
+  agent that runs commands for you. If an AI needs a command that requires Full
+  Disk Access, have it show you the command, read it, and run it yourself.
+- Review the list now and then in System Settings → Privacy & Security → Full
+  Disk Access, and switch off anything you do not recognise or no longer need.
 
 ### Local mail refresh and benchmarking
 
