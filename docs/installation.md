@@ -103,7 +103,6 @@ file types and features you need. On macOS use `brew`; on Debian/Ubuntu use
 | **Java (JRE 8+)** | `tabula-py` — extracts tables from PDFs | Needed for PDF table extraction | `brew install openjdk` | `apt install default-jre` |
 | **libmagic** | `unstructured` — file-type detection | Recommended for robust extraction | `brew install libmagic` | `apt install libmagic1` |
 | **Pandoc** | `pypandoc` — legacy document/RTF conversion | Needed for some `.rtf` / legacy docs | `brew install pandoc` | `apt install pandoc` |
-| **Node.js + `npx`** | eCFR federal-regulations MCP connector (spawned on demand) | Only for that MCP connector | `brew install node` | `apt install nodejs npm` |
 | **espeak-ng** | Kokoro TTS phoneme fallback | Optional (only if TTS phonemization needs it) | `brew install espeak-ng` | `apt install espeak-ng` |
 
 > The macOS Apple Vision OCR path needs none of Tesseract/Poppler; those are the

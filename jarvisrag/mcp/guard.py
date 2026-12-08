@@ -43,17 +43,20 @@ _CREDIT_CARD_RE = re.compile(r"\b\d(?:[ -]?\d){12,18}\b")
 
 def _sanitize_external_text(text: str, max_chars: int) -> str:
     """Treat external MCP content as untrusted DATA: strip control characters,
-    collapse whitespace, and cap length. Content is NOT interpreted; the
-    synthesis prompt additionally instructs the model to ignore any embedded
-    directives."""
+    collapse whitespace, cap length, and open every line after the first with
+    "> ", so source text can never start a line of the evidence and pose as one
+    of its markers (a source tag, "End of evidence."). Content is NOT
+    interpreted; the synthesis prompt additionally instructs the model to
+    ignore any embedded directives."""
     if not text:
         return ""
     cleaned = _CONTROL_CHAR_RE.sub("", text)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned.splitlines())).strip()
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars].rstrip() + " …[truncated]"
-    return cleaned
+    first, *rest = cleaned.split("\n")
+    return "\n".join([first] + [line if not line or line.startswith(">") else f"> {line}" for line in rest])
 
 
 def _luhn_ok(digits: str) -> bool:

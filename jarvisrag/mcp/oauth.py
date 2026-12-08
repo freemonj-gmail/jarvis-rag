@@ -333,7 +333,9 @@ def _resolve_oauth_token(connector: MCPConnector) -> Optional[str]:
     if access and time.time() < (expires_at - _TOKEN_EXPIRY_SKEW_SECONDS):
         return str(access)
 
-    with httpx.Client(timeout=_OAUTH_HTTP_TIMEOUT, follow_redirects=True) as client:
+    # Redirects are not followed: a sign-in or token request that is redirected
+    # fails instead of sending credentials to wherever the reply points.
+    with httpx.Client(timeout=_OAUTH_HTTP_TIMEOUT, follow_redirects=False) as client:
         refresh_token = entry.get("refresh_token")
         token_endpoint = entry.get("token_endpoint")
         client_id = entry.get("client_id")

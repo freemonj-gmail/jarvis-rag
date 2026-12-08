@@ -30,9 +30,10 @@ Leaf module: depends only on ``jarvis_config`` and ``jarvis_io`` (plus a lazily
 imported ``httpx`` for the default transport), so it never risks a circular
 import with the RAG pipeline.
 
-Split by job: ``registry`` (connector definitions), ``transport`` (HTTP and
-stdio JSON-RPC), ``oauth`` (sign-in and secrets), ``guard`` (outbound PII
-guard and external-content sanitizing); this module fetches the evidence.
+Split by job: ``registry`` (connector definitions), ``transport`` (HTTP,
+built-in and stdio), ``builtin`` (connector tools in Jarvis's own code),
+``oauth`` (sign-in and secrets), ``guard`` (outbound PII guard and
+external-content sanitizing); this module fetches the evidence.
 """
 
 from __future__ import annotations

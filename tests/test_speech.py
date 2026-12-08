@@ -68,6 +68,40 @@ class SpeechContextTests(unittest.TestCase):
         llm = self._FakeLLM('{"1|ct.": "carat", "2|1903": "nineteen oh three"}')
         self.assertEqual(_resolve_spoken_tokens("A 2 ct. stone.", llm), "A 2 ct. stone.")
 
+    def test_a_citation_in_square_brackets_is_handled_like_one_in_parentheses(self):
+        from jarvisrag.answer.display import _extract_source_references, _strip_citations_for_display
+        from jarvisrag.speech import _spoken_response_text
+
+        for answer in (
+            "The rate is 1 percent of pay under FERS [Handbook_Chapter_50.pdf, page 45].",
+            "The rate is 1 percent of pay under FERS [5 CFR 842.403; Handbook_Chapter_50.pdf, page 45].",
+            "The rate is 1 percent of pay under FERS (Handbook_Chapter_50.pdf, page 45).",
+        ):
+            self.assertEqual(_strip_citations_for_display(answer), "The rate is 1 percent of pay under FERS.")
+            self.assertEqual(_spoken_response_text(answer), "The rate is 1 percent of pay under FERS.")
+            self.assertEqual(_extract_source_references(answer), ["Handbook_Chapter_50.pdf (page 45)"])
+        # Brackets that name no file or page stay, and a file name may hold a
+        # balanced bracket.
+        tag = "It applies (irc) [MCP · example.org (IRC — cited) · live authoritative source · search]."
+        self.assertEqual(_strip_citations_for_display(tag), tag)
+        self.assertEqual(_extract_source_references("See report [final].pdf."), ["[final].pdf"])
+
+    def test_a_bracketed_citation_ending_a_clause_is_not_spoken(self):
+        from jarvisrag.speech import _spoken_response_text
+
+        answer = (
+            "* No deduction is allowed for a home used as a residence [Section 12(a)].\n"
+            "* An exception applies when it is used regularly [Section 12(c)(1)]:\n"
+            " * As the principal place of business [Section 12(c)(1)(A)]\n"
+            "The rule says [the owner] may deduct it, per 5 CFR 842.403."
+        )
+        self.assertEqual(_spoken_response_text(answer), (
+            "No deduction is allowed for a home used as a residence.\n"
+            "An exception applies when it is used regularly:\n"
+            "As the principal place of business\n"
+            "The rule says [the owner] may deduct it, per 5 CFR 842.403."
+        ))
+
     def test_mcp_source_tags_are_not_spoken_and_typesetter_quotes_become_plain(self):
         from jarvisrag.speech import _spoken_response_text
 

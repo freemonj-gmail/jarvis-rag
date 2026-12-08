@@ -56,7 +56,7 @@ class MCPConnector:
     """A single MCP source, loaded from the registry as pure data."""
     name: str
     enabled: bool
-    transport: str                      # "http" (streamable HTTP) | "stdio" (on-demand local process)
+    transport: str                      # "http" (streamable HTTP) | "stdio" (on-demand local process) | "builtin" (tool in jarvisrag/mcp/builtin.py)
     url: str
     auth: str = "none"                  # "none" | "bearer" | "oauth"
     auth_env: Optional[str] = None      # bearer: env var holding the token (never the token)

@@ -137,9 +137,11 @@ Jarvis keeps lightweight conversational state across turns in a single session:
 - **Citations are never spoken.** Text-to-speech reads the answer's prose and
   values but never reads filenames, extensions, or page numbers aloud, nor a
   citation the model writes in the words of the answer's own source labels (such
-  as "(irc)" for a tax-law source). Filenames the model weaves into a sentence are
-  spoken as "the document" / "the documents" so the audio stays natural; the
-  printed output is unaffected.
+  as "(irc)" for a tax-law source), nor a bracketed citation that ends a clause
+  ("... as a residence [Section 280A(a)]."); a bracket inside a sentence ("[the
+  employee] shall") is wording and is read. Filenames the model weaves into a
+  sentence are spoken as "the document" / "the documents" so the audio stays
+  natural; the printed output is unaffected.
 - **Abbreviations, codes and numbers are read by context.** How a token is said
   often depends on its meaning: "Ct." is Court in an address and carat on a
   diamond, "1903" is a year in "won in 1903" but a count in "1903 workers", a

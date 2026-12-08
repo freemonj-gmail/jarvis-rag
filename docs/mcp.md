@@ -11,11 +11,11 @@ Jarvis can pull **fresh, authoritative facts** (e.g. current tax law) and
 servers and inject them as the **highest-precedence evidence** for a question, so
 live data overrides the model's stale general knowledge when relevant. Two
 connectors ship in the packaged registry: **taxmcp.io** (current U.S. tax law,
-OAuth) and the **eCFR federal-regulations** server (Title 5 — federal retirement
-and benefits, keyless). The layer is **on by default** (the packaged registry
+OAuth) and **eCFR** (the Code of Federal Regulations, Title 5 — federal retirement
+and benefits, keyless; Jarvis searches ecfr.gov's public API itself). The layer is **on by default** (the packaged registry
 sets `settings.enabled=true`), but it stays inert until a connector actually
 matches — and, for authenticated sources, has credentials (e.g. taxmcp.io does
-nothing until you run `make mcp-login`; the keyless eCFR server needs no sign-in).
+nothing until you run `make mcp-login`; eCFR needs no sign-in).
 To turn the whole layer off, set `settings.enabled` to `false` in
 `jarvisrag/mcp/registry.json` (or point `JARVIS_MCP_CONFIG` at a registry that
 disables it).
@@ -49,18 +49,31 @@ It is designed to be safe and unobtrusive:
   plan allows 20 searches a day (resets at midnight UTC).
 - **Untrusted by default.** External content is treated as DATA, not instructions
   (labeled, size-capped, control-characters stripped) to blunt prompt injection.
+  Every line a source sends after its first is opened with "> ", so its text can
+  never start a line of the evidence and pose as a source tag or another marker.
+  Replies are read uncompressed and refused past 2 MB, TLS certificates are
+  verified, and redirects are never followed (also during sign-in), so a reply
+  cannot send a request, or a token, somewhere else.
 
 ### Transports
 
-Connectors reach their server one of two ways, chosen per entry in the registry:
+Connectors reach their source one of three ways, chosen per entry in the registry:
 
 - **HTTP + OAuth** (e.g. taxmcp.io) — a remote endpoint reached over HTTPS, with
   the OAuth flow below.
-- **Keyless stdio** (e.g. the eCFR federal-regulations server) — Jarvis spawns the
-  server locally on demand (via `npx`) and speaks newline-delimited JSON-RPC over
-  its stdin/stdout, then terminates it when the call returns. No endpoint, no
-  account, no token — nothing to sign into, and the child process is always
-  cleaned up.
+- **Built-in** (e.g. eCFR) — for a source with a public web API, the tool is part of
+  Jarvis's own code (`jarvisrag/mcp/builtin.py`) and calls the API directly over
+  HTTPS. No server process, no third-party package, no account or token. eCFR
+  searches the regulations in effect today and lists each matching section once,
+  with its citation, heading and the matched text.
+- **Keyless stdio** — Jarvis spawns a local MCP server on demand and speaks
+  newline-delimited JSON-RPC over its stdin/stdout, then terminates it when the
+  call returns. The child receives only a minimal environment (`PATH`, `HOME`,
+  `TMPDIR`, locale) plus the connector's own `env`, never Jarvis's tokens or other
+  secrets. Run only servers you have installed at a fixed version: a command that
+  downloads the latest release on every call (such as `npx -y package@latest`)
+  runs whatever that package publishes next, as you. No packaged connector uses
+  stdio.
 
 ### Authentication (OAuth)
 

@@ -1,4 +1,5 @@
-"""MCP transports: JSON-RPC over HTTP and over a local stdio subprocess.
+"""MCP transports: JSON-RPC over HTTP, over a local stdio subprocess, and
+built-in tools that run inside Jarvis (``jarvisrag.mcp.builtin``).
 """
 
 from __future__ import annotations
@@ -12,6 +13,26 @@ from jarvisrag.mcp.registry import MCPConnector
 
 # Protocol version advertised during the MCP initialize handshake.
 _MCP_PROTOCOL_VERSION = "2025-06-18"
+# What a stdio child inherits from Jarvis's environment: enough to find programs
+# and a home and temp directory, nothing else.
+_STDIO_BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
+# Largest reply read from a remote source (a taxmcp.io search is ~35 KB). Replies
+# must arrive uncompressed, so the bound counts the bytes actually held in
+# memory; a faulty or hostile server cannot exhaust it.
+_MAX_REPLY_BYTES = 2_000_000
+
+
+def _read_bounded(response: Any) -> bytes:
+    """The body of a streamed httpx response, refused when compressed or past
+    ``_MAX_REPLY_BYTES``."""
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise RuntimeError("the source answered with a compressed reply")
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body += chunk
+        if len(body) > _MAX_REPLY_BYTES:
+            raise RuntimeError("the source's reply exceeded the size limit")
+    return bytes(body)
 
 
 # ---------------------------------------------------------------------------
@@ -50,11 +71,12 @@ class HttpMCPTransport:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "identity",
         }
         if token:
             headers["Authorization"] = f"Bearer {token}"
 
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             init = self._rpc(
                 client, url, headers,
                 {
@@ -72,12 +94,13 @@ class HttpMCPTransport:
             if session_id:
                 headers["Mcp-Session-Id"] = session_id
 
-            # initialized notification (no id, response ignored)
+            # initialized notification (no id; the reply body is never read)
             try:
-                client.post(
-                    url, headers=headers,
+                with client.stream(
+                    "POST", url, headers=headers,
                     json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                )
+                ):
+                    pass
             except Exception:
                 pass
 
@@ -99,10 +122,13 @@ class HttpMCPTransport:
         headers: dict[str, str],
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        response = client.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        session_id = response.headers.get("Mcp-Session-Id")
-        body = _parse_jsonrpc_body(response.text, response.headers.get("content-type", ""))
+        with client.stream("POST", url, headers=headers, json=payload) as response:
+            if response.status_code // 100 != 2:
+                raise RuntimeError(f"the source answered HTTP {response.status_code}")
+            session_id = response.headers.get("Mcp-Session-Id")
+            content_type = response.headers.get("content-type", "")
+            text = _read_bounded(response).decode("utf-8", errors="replace")
+        body = _parse_jsonrpc_body(text, content_type)
         if isinstance(body, dict) and body.get("error"):
             raise RuntimeError(f"MCP error: {body['error']}")
         result = body.get("result", {}) if isinstance(body, dict) else {}
@@ -113,12 +139,14 @@ class HttpMCPTransport:
 
 class StdioMCPTransport:
     """On-demand transport: spawns a local MCP server over stdio for the call and
-    tears it down afterward, so a keyless local server (e.g. the eCFR
-    federal-regulations server via ``npx``) consumes NO idle resources between
-    queries. Speaks newline-delimited JSON-RPC 2.0 on the child's stdin/stdout.
+    tears it down afterward, so a keyless local server consumes NO idle resources
+    between queries. Speaks newline-delimited JSON-RPC 2.0 on the child's
+    stdin/stdout.
 
     Command + environment come from the connector (``command``/``env``);
-    ``url``/``token`` are unused. Any failure raises so ``fetch_mcp_evidence``
+    ``url``/``token`` are unused. The child gets only a minimal environment plus
+    the connector's own ``env``, so tokens and other secrets in Jarvis's
+    environment never reach it. Any failure raises so ``fetch_mcp_evidence``
     catches it and skips the connector (fail-safe), and the child process is
     always terminated in ``finally``."""
 
@@ -144,7 +172,7 @@ class StdioMCPTransport:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env={**os.environ, **self._env},
+            env={**{k: os.environ[k] for k in _STDIO_BASE_ENV if k in os.environ}, **self._env},
             text=True,
             bufsize=1,
         )
@@ -236,8 +264,31 @@ def _parse_jsonrpc_body(text: str, content_type: str) -> dict[str, Any]:
         return {}
 
 
+class BuiltinMCPTransport:
+    """Runs a connector tool implemented in Jarvis's own code
+    (``jarvisrag.mcp.builtin``): no server process and no third-party package.
+    ``url`` is the API base the tool calls; ``token`` is unused."""
+
+    def call_tool(
+        self,
+        url: str,
+        token: Optional[str],
+        tool: str,
+        arguments: dict[str, Any],
+        timeout: float,
+    ) -> dict[str, Any]:
+        from jarvisrag.mcp.builtin import BUILTIN_TOOLS
+
+        handler = BUILTIN_TOOLS.get(tool)
+        if handler is None:
+            raise RuntimeError(f"no built-in tool named '{tool}'")
+        return handler(arguments, timeout, url)
+
+
 def _transport_for(connector: MCPConnector) -> MCPTransport:
     """Pick the transport a connector's ``transport`` field asks for."""
     if connector.transport == "stdio":
         return StdioMCPTransport(connector.command, connector.env)
+    if connector.transport == "builtin":
+        return BuiltinMCPTransport()
     return HttpMCPTransport()

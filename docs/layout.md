@@ -54,10 +54,11 @@ jarvisrag/             # Umbrella package (organized by function)
     citations.py       #   citation patterns and their removal before speaking
     spoken.py          #   the text to speak for an answer
     playback.py        #   platform audio player
-  mcp/                 # MCP connector layer (OAuth + keyless stdio, PII guard)
+  mcp/                 # MCP connector layer (OAuth, built-in tools, keyless stdio, PII guard)
     connector.py       #   fetches MCP evidence for a question; `make mcp-login` entry point
     registry.py        #   connector definitions and routing rules
-    transport.py       #   HTTP and stdio JSON-RPC transports
+    transport.py       #   HTTP, built-in and stdio transports
+    builtin.py         #   connector tools in Jarvis's own code (eCFR search via ecfr.gov's API)
     oauth.py           #   OAuth sign-in (DCR + PKCE) and secret resolution
     guard.py           #   outbound PII guard + external-content sanitizing
     registry.json      #   MCP connector registry (pure data)

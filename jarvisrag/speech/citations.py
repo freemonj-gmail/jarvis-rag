@@ -22,10 +22,11 @@ _CITATION_FILE_EXT = (
 
 
 _INLINE_CITATION_RE = re.compile(
-    r"\s*\([^()\n]*?"
-    r"(?:\.(?:" + _CITATION_FILE_EXT + r")\b"
-    r"|\bpages?\s*\d+|\bpp?\.\s*\d+)"
-    r"[^()\n]*?\)",
+    r"\s*(?:"
+    r"\([^()\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^()\n]*?\)"
+    # The same citation in square brackets ("[report.pdf, page 3]").
+    r"|\[[^\[\]\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^\[\]\n]*?\]"
+    r")",
     re.IGNORECASE,
 )
 
@@ -34,12 +35,20 @@ _INLINE_CITATION_RE = re.compile(
 # "[MCP · taxmcp.io (IRC — cited) · live authoritative source · search-tax-law-tool]".
 # The model copies it into the answer as a citation, whole or
 # shortened, in square brackets or parentheses ("(MCP · taxmcp.io)"). The label may
-# hold its own parenthetical, so one level of nesting is allowed inside.
-_MCP_SOURCE_TAG_RE = re.compile(r"\s*\[MCP\b[^\]\n]*\]|\s*\(MCP\b(?:[^()\n]|\([^()\n]*\))*\)")
+# hold its own parenthetical, so one level of nesting is allowed inside. Any other
+# bracketed note that ends a clause ("... as a residence [Section 280A(a)].") is a
+# citation too (passage labels the model copies); one inside a sentence ("[the
+# employee] shall") is wording and stays.
+_MCP_SOURCE_TAG_RE = re.compile(
+    r"\s*\[MCP\b[^\]\n]*\]|\s*\(MCP\b(?:[^()\n]|\([^()\n]*\))*\)"
+    r"|[ \t]*\[[^\[\]\n]+\](?=[ \t]*(?:[.,;:!?]|$))",
+    re.MULTILINE,
+)
 
 
 def _strip_source_tags(text: str) -> str:
-    """Remove MCP evidence tags from spoken text; printed output keeps them."""
+    """Remove MCP evidence tags and clause-ending bracketed citations from spoken
+    text; printed output keeps them."""
     if not text:
         return text
     stripped = _MCP_SOURCE_TAG_RE.sub("", text)
@@ -148,6 +157,9 @@ def _source_label_words(source_labels: Iterable[str]) -> frozenset[str]:
 # once instead of repeating the whole answer. `(?i:...)` keeps the extension and
 # page keyword case-insensitive while the leading-acronym class stays uppercase.
 _SOURCE_REFERENCE_RE = re.compile(
-    r"(?P<file>(?:[A-Z0-9][A-Z0-9._%\-]+\s+)*[^\s(),]+\.(?i:" + _CITATION_FILE_EXT + r"))"
+    # A filename token may hold a balanced "[...]" ("report [final].pdf") but not a
+    # lone bracket, so a bracketed citation ("FERS [report.pdf, page 3]") does not
+    # glue the word before it onto the filename.
+    r"(?P<file>(?:[A-Z0-9][A-Z0-9._%\-]+\s+)*(?:[^\s(),\[\]]|\[[^\s(),\[\]]*\])+\.(?i:" + _CITATION_FILE_EXT + r"))"
     r"(?:\s*[\(,]\s*(?i:on\s+)?(?i:pages?)\s*(?P<page>\d+)\s*\)?)?",
 )

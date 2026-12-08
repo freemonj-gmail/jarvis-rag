@@ -85,11 +85,9 @@
     {
       "name": "ecfr",
       "enabled": true,
-      "_note": "US Code of Federal Regulations via the keyless @cyanheads/federal-regulations-mcp-server, run ON-DEMAND over stdio (npx spawns the process per matching query and it is torn down after — no daemon, no idle resources, no API key). Scoped to CFR Title 5, which holds the federal-benefit rules taxmcp cannot reach: FERS/CSRS + OPM annuity (5 CFR / 5 USC 83-84) and the Thrift Savings Plan / FRTIB (5 CFR 1600s). Results are DATA-ONLY and UNTRUSTED: they pass through the exact same sanitize + outbound-PII-guard + treat-as-data-not-instructions gates as every MCP source, and are injected as evidence AFTER retrieval ranking, so the local ranker and the index are never touched. Requires Node (v24+). Kept DISABLED until the live tools/list schema + a smoke test have vetted it; flip 'enabled' to true only then. The two Regulations.gov tools need a separate free api.data.gov key and are not used here.",
-      "transport": "stdio",
-      "command": ["npx", "-y", "@cyanheads/federal-regulations-mcp-server@latest"],
-      "env": { "MCP_TRANSPORT_TYPE": "stdio", "MCP_LOG_LEVEL": "error" },
-      "url": "",
+      "_note": "US Code of Federal Regulations, searched through ecfr.gov's public, keyless search API by Jarvis's own code (jarvisrag/mcp/builtin.py, tool ecfr_search): no server process, no npm/Node package, no API key. Scoped to CFR Title 5, which holds the federal-benefit rules taxmcp cannot reach: FERS/CSRS + OPM annuity (5 CFR 831-848) and the Thrift Savings Plan / FRTIB (5 CFR 1600s). Only the search keywords leave the machine, after the outbound PII guard. Results are DATA-ONLY and UNTRUSTED: they pass through the exact same sanitize + treat-as-data-not-instructions gates as every MCP source, and are injected as evidence AFTER retrieval ranking, so the local ranker and the index are never touched.",
+      "transport": "builtin",
+      "url": "https://www.ecfr.gov/api",
       "auth": "none",
       "source_label": "eCFR (Code of Federal Regulations, Title 5 — cited, unofficial)",
       "covers": "U.S. federal regulations for federal employees (Title 5 of the Code of Federal Regulations): federal pay and leave, the FERS and CSRS retirement systems and their annuities, survivor and disability benefits, the Thrift Savings Plan, and federal employee health and life insurance.",
@@ -107,8 +105,8 @@
       ],
       "calls": [
         {
-          "tool": "regulations_browse_cfr",
-          "args": { "mode": "search", "query": "{keywords}", "title": 5 }
+          "tool": "ecfr_search",
+          "args": { "query": "{keywords}", "title": 5 }
         }
       ]
     }
