@@ -430,9 +430,19 @@ def _one_message(user_query: str) -> str:
     A follow-up is merged with the question it continues by a line break, and the
     last line is taken as the latest message. A pasted block's own line breaks
     would split it the same way, so its last paragraph was read as the question
-    even when the question came first. Control characters are never part of a
-    question and are dropped."""
-    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(user_query or "")).split())
+    even when the question came first. Control and invisible formatting characters
+    (carriage returns, tabs, zero-width spaces, byte-order marks, text copied from
+    web pages carries several) are never part of a question: control characters
+    separate words, formatting characters are dropped."""
+    import unicodedata
+
+    text = "".join(
+        " " if unicodedata.category(char) == "Cc"
+        else "" if unicodedata.category(char) == "Cf"
+        else char
+        for char in str(user_query or "")
+    )
+    return " ".join(text.split())
 
 
 def _is_refinement_turn(user_query: str) -> bool:

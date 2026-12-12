@@ -169,6 +169,127 @@ def run_input_tests() -> None:
     print("Input reading tests passed")
 
 
+def _at_terminal(*sends: bytes, prompt: str = "You: ") -> tuple[str, str, bool]:
+    """Run read_user_query in a child on a pseudo-terminal, send ``sends`` one by
+    one (each after the child is waiting), and return (result, terminal output,
+    terminal settings restored). The result is "EOF-exit" style text, or
+    "<KeyboardInterrupt>"."""
+    import json
+    import pty
+    import select
+    import tempfile
+    import termios
+    import time
+
+    from jarvisrag.iotools import read_user_query
+
+    result_file = tempfile.NamedTemporaryFile(suffix=".json", delete=False).name
+    # The kernel sets PENDIN itself when a program returns the terminal to line
+    # mode; it is not a setting the reader changed.
+    pending_flag = getattr(termios, "PENDIN", 0)
+
+    def settings() -> list:
+        attrs = termios.tcgetattr(0)
+        attrs[3] &= ~pending_flag
+        return attrs
+
+    pid, fd = pty.fork()
+    if pid == 0:  # child: stdin/stdout are the terminal
+        before = settings()
+        try:
+            value = read_user_query(prompt)
+        except KeyboardInterrupt:
+            value = "<KeyboardInterrupt>"
+        with open(result_file, "w", encoding="utf-8") as handle:
+            json.dump({"value": value, "restored": settings() == before}, handle)
+        os._exit(0)
+
+    output = b""
+
+    def drain(seconds: float) -> None:
+        nonlocal output
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            # select before read: the child may be waiting for input, not writing.
+            ready, _, _ = select.select([fd], [], [], 0.05)
+            if ready:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    return
+                if not chunk:  # the child closed the terminal
+                    return
+                output += chunk
+
+    try:
+        drain(1.0)
+        for data in sends:
+            for start in range(0, len(data), 512):
+                os.write(fd, data[start:start + 512])
+                drain(0.02)
+            drain(0.3)
+        # A child still waiting for input would otherwise hang the suite.
+        deadline = time.monotonic() + 10
+        while os.waitpid(pid, os.WNOHANG) == (0, 0):
+            if time.monotonic() > deadline:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+                raise AssertionError(f"reader still waiting after {sends!r}: {output[-200:]!r}")
+            drain(0.05)
+        drain(0.1)
+        with open(result_file, encoding="utf-8") as handle:
+            got = json.load(handle)
+    finally:
+        os.close(fd)
+        os.unlink(result_file)
+    return got["value"], output.decode("utf-8", "replace"), got["restored"]
+
+
+def run_terminal_input_tests() -> None:
+    """The prompt at a real terminal: a paste is sent only by a typed Enter."""
+    START, END = b"\x1b[200~", b"\x1b[201~"
+
+    # Pasted line breaks (as the terminal sends them: carriage returns) stay inside
+    # the message; the question typed after the paste joins it; Enter sends it.
+    value, shown, restored = _at_terminal(START + b"First line.\r\rThird line.\x0b\xe2\x80\x8b" + END,
+                                          b" What does it say?", b"\r")
+    assert value == "First line.\n\nThird line. What does it say?", repr(value)
+    assert restored and "\x1b[?2004h" in shown and shown.rstrip().endswith("\x1b[?2004l"), (restored, shown[-40:])
+
+    # The paste alone is not sent: nothing returns until Enter.
+    value, _, _ = _at_terminal(START + b"Summarize this:\r\rA note." + END + b"\r")
+    assert value == "Summarize this:\n\nA note.", repr(value)
+
+    # One line far past the 1,024-byte limit of line-by-line terminal input.
+    long_line = ("word " * 1200).strip()
+    value, _, _ = _at_terminal(long_line.encode(), b"\r")
+    assert value == long_line, len(value)
+
+    # A terminal without bracketed paste sends a paste as one burst: still one message.
+    value, _, _ = _at_terminal(b"Line one\rLine two\r")
+    assert value == "Line one\nLine two", repr(value)
+
+    # The terminal's own editing keys, and cursor keys ignored.
+    value, _, _ = _at_terminal(b"abcd\x7f\x7fx\x1b[D", b"\r")
+    assert value == "abx", repr(value)
+    value, _, _ = _at_terminal(b"junk words\x15ok fine \x17good", b"\r")
+    assert value == "ok good", repr(value)
+
+    # Ctrl-D on an empty prompt quits; Ctrl-C mid-paste cancels and restores the terminal.
+    value, _, restored = _at_terminal(b"\x04")
+    assert value == "exit" and restored, value
+    value, _, restored = _at_terminal(START + b"half a paste\r", b"\x03")
+    assert value == "<KeyboardInterrupt>" and restored, value
+
+    # A block: a typed ">>>" right after a paste closes it.
+    value, _, _ = _at_terminal(b"<<<\r", START + b"Para one.\r\rPara two." + END, b">>>\r")
+    assert value == "Para one.\n\nPara two.", repr(value)
+
+    print("Terminal input tests passed")
+
+
 if __name__ == "__main__":
     run_tests()
     run_input_tests()
+    if os.name == "posix":
+        run_terminal_input_tests()

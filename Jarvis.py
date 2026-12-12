@@ -44,10 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run the interactive question/answer REPL."""
     runtime = build(argv)
     print("\n\nAsk questions about your data! Type 'exit' to quit.")
-    print("For long, multi-paragraph input, type '<<<', paste your text, "
-          "then type '>>>' (or press Ctrl-D) to submit.")
-    print("For very long text, save it to a file and enter (or drag in) the file's path, "
-          "optionally followed by your question.")
+    print("Paste any amount of text, with as many lines as you like, straight at the prompt; "
+          "it is sent as one question when you press Enter.")
+    print("You can also enter (or drag in) a text file's path, optionally followed by your question.")
     print("Press Ctrl-C to cancel the current request and return to the prompt.")
 
     last_turn: dict[str, object] = {}

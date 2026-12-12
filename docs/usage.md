@@ -12,29 +12,33 @@ then type a question at the `You:` prompt and press Enter. An empty line is igno
 
 ### Long or pasted text
 
-A terminal hands Jarvis one line at a time, so text with line breaks needs one of these:
+Paste anything straight at the `You:` prompt: one line or many paragraphs, any
+length. Nothing is sent while you paste; the whole message goes to Jarvis as **one
+question when you press Enter**, so you can paste first and then type your question
+after it (or type it first and paste after). Line breaks, carriage returns, tabs and
+invisible characters copied with the text (from a web page, say) never end the
+question early and are not kept in it; the question reads as one line of plain text.
+Editing works as in any terminal: Backspace, Ctrl-U clears the line, Ctrl-W deletes
+the last word.
 
-- **A block.** Type `<<<` on its own line, paste or type any number of lines (blank
-  lines and paragraph breaks are fine), then type `>>>` on its own line, or press
-  Ctrl-D. Everything between the markers is one question; the markers themselves are
-  removed. Jarvis says so if nothing was captured.
-- **A plain paste.** Pasting several lines straight at the prompt also arrives as one
-  question: Jarvis collects the lines that came with the paste and says how many it
-  joined. (This applies when you type into a terminal, not when input is piped in.)
-- **Paste markers are removed.** Some terminals, macOS Terminal among them, wrap pasted
-  text in invisible "bracketed paste" codes; Jarvis strips them, so they never end up
-  in the question or hide the closing `>>>`.
+```text
+You: <paste the release notes here> Is Jarvis using this model?   ← press Enter
+```
 
-However it arrives, one message is one question: Jarvis joins its lines with spaces
-and drops control characters before searching and answering. Your question can
-therefore come before, after or in the middle of the text you paste ("What does this
-say about pricing? <pasted text>"), and the whole message is read as asked. A
-follow-up message is still read together with the question it continues.
+Your question can come before, after or in the middle of the text you paste, and the
+whole message is read as asked. A follow-up message is still read together with the
+question it continues.
 
-macOS passes a program at most about 1,024 characters of a **single** line and drops
-the rest of it, including the Enter. Text with line breaks is unaffected, but one very
-long line (for example a paragraph copied without breaks) is cut off. For such text,
-use a file.
+This needs a terminal that supports "bracketed paste" (macOS Terminal, iTerm2 and the
+VS Code terminal do); Jarvis switches it on at the prompt and off again afterwards.
+Two fallbacks remain for other cases:
+
+- A terminal without it sends a paste in one burst: the lines that arrive together
+  are still joined into one question.
+- `<<<` on a line of its own starts a block that ends at a line of `>>>` (or Ctrl-D).
+  It is only needed when input is not typed at a terminal, for example when it is
+  piped in; there each line is read separately and one line is limited to about 1,024
+  characters, so very long text is better given as a file.
 
 ### A file as the question
 
