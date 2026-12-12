@@ -65,8 +65,11 @@ once; they are then cached locally):
   Chatterbox pins dependencies that cannot co-resolve with Jarvis's, so it runs
   **out-of-process**: point `JARVIS_CHATTERBOX_DIR` at a separate Chatterbox
   checkout (with its own virtualenv) and `JARVIS_CHATTERBOX_REF_WAV` at the
-  reference clip. If it is unconfigured or unavailable, Jarvis falls back to
-  Kokoro, so the default install needs nothing extra.
+  reference clip. The worker loads Chatterbox's original English model
+  (`ChatterboxTTS`, fetched from Hugging Face on first use and then cached), so the
+  cloned voice speaks English; Chatterbox's multilingual models are not used. If it
+  is unconfigured or unavailable, Jarvis falls back to Kokoro, so the default
+  install needs nothing extra.
 
 ### 4. Vector backend
 

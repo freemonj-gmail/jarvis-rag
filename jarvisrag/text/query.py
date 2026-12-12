@@ -424,6 +424,17 @@ def _latest_user_turn(user_query: str) -> str:
     return lines[-1] if lines else str(user_query or "").strip()
 
 
+def _one_message(user_query: str) -> str:
+    """One typed, pasted or file-read message as a single line.
+
+    A follow-up is merged with the question it continues by a line break, and the
+    last line is taken as the latest message. A pasted block's own line breaks
+    would split it the same way, so its last paragraph was read as the question
+    even when the question came first. Control characters are never part of a
+    question and are dropped."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(user_query or "")).split())
+
+
 def _is_refinement_turn(user_query: str) -> bool:
     return "\n" in str(user_query or "") or _query_requests_refinement(user_query)
 

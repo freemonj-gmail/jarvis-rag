@@ -460,10 +460,10 @@ class SelfIdentityTests(unittest.TestCase):
             llm.chat.side_effect = [Mock(message=Mock(content=r)) for r in replies]
             return llm
 
-        llm = model("1", "My name is Jarvis. How can I help you?")
+        llm = model("1", "My name is Jarvis. How can I help you?", "PASS\nnone")
         self.assertEqual(answer_about_self("What should I call you?", llm, "Jarvis: a local assistant."),
                          "My name is Jarvis. How can I help you?")
-        self.assertIn("Jarvis: a local assistant.", llm.chat.call_args[0][0][0].content)
+        self.assertIn("Jarvis: a local assistant.", llm.chat.call_args_list[1][0][0][0].content)
         # Not about the assistant: one routing call, no answer.
         llm = model("NONE")
         self.assertIsNone(answer_about_self("What is the name on my W-2?", llm, "d"))
@@ -474,6 +474,68 @@ class SelfIdentityTests(unittest.TestCase):
         failing.chat.side_effect = RuntimeError("down")
         self.assertIsNone(answer_about_self("Who are you?", failing, "d"))
         self.assertIsNone(answer_about_self("Who are you?", None, "d"))
+
+    def test_a_claim_about_the_assistant_its_documentation_lacks_is_sent_back_then_withheld(self):
+        # Pasted text naming another version of something the assistant uses was
+        # claimed as its own; the review against the documentation catches it.
+        from jarvisrag.answer.identity import answer_about_self
+
+        def model(*replies):
+            llm = Mock()
+            llm.chat.side_effect = [Mock(message=Mock(content=r)) for r in replies]
+            return llm
+
+        llm = model("1", "I use model V3.", "FAIL\nI use model V3.", "I use model V1.", "PASS\nnone")
+        self.assertEqual(answer_about_self("Which model do you use? V3 is out.", llm, "Uses model V1."), "I use model V1.")
+        retry = llm.chat.call_args_list[3][0][0][0].content
+        self.assertIn("does not support: I use model V3.\nDo not repeat it.", retry)
+        self.assertIn("A draft reply to that message:\n<<<\nI use model V1.\n>>>", llm.chat.call_args[0][0][0].content)
+        llm = model("1", "I use model V3.", "FAIL\nI use model V3.", "I use model V3.", "FAIL\nI use model V3.")
+        self.assertEqual(answer_about_self("Which model do you use? V3 is out.", llm, "Uses model V1."),
+                         "I do not have that detail.")
+
+    def test_a_merged_follow_up_answers_only_the_latest_message(self):
+        # The earlier question is context; answering it again repeated the last answer.
+        from jarvisrag.answer.identity import answer_about_self
+
+        llm = Mock()
+        llm.chat.side_effect = [Mock(message=Mock(content=r)) for r in ("1", "Set enabled to false.", "PASS\nnone")]
+        merged = "How do I paste a long block of text?\nHow do I turn off the external data sources?"
+        self.assertEqual(answer_about_self(merged, llm, "d"), "Set enabled to false.")
+        prompt = llm.chat.call_args_list[1][0][0][0].content
+        self.assertIn("context only, already answered; do not answer it again):\n"
+                      "- How do I paste a long block of text?\n", prompt)
+        self.assertIn("<<<\nHow do I turn off the external data sources?\n>>>", prompt)
+
+    def test_a_question_about_the_assistant_reads_every_guide_before_the_question(self):
+        import tempfile
+        from jarvisrag.answer import identity
+
+        readme = (
+            "# Project\n\n## Documentation\n\n| Guide | What it covers |\n|---|---|\n"
+            "| [Install](docs/install.md) | Requirements and setup |\n"
+            "| [How it works](docs/how.md) | OCR and search |\n"
+            "| [Missing](docs/missing.md) | A guide that does not exist |\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "docs"))
+            for name, body in (("README.md", readme), ("docs/install.md", "# Install\n\n[← Back to the README](../README.md)\n\nRun uv sync."),
+                               ("docs/how.md", "# How\n\nScanned pages are read with OCR.")):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                    handle.write(body)
+            readme_path = os.path.join(folder, "README.md")
+            self.assertEqual([g[0] for g in identity.documentation_guides(readme_path)], ["Install", "How it works"])
+
+            llm = Mock()
+            llm.chat.side_effect = [Mock(message=Mock(content=r)) for r in ("1", "I read scanned pages with OCR.", "PASS\nnone")]
+            answer = identity.answer_about_self("How do you read scanned PDFs?", llm, "d", readme_path)
+            self.assertEqual(answer, "I read scanned pages with OCR.")
+            prompt = llm.chat.call_args_list[1][0][0][0].content
+            self.assertIn("From your guide 'Install':\n# Install\n\nRun uv sync.\n\n"
+                          "From your guide 'How it works':\n# How\n\nScanned pages are read with OCR.", prompt)
+            self.assertNotIn("Back to the README", prompt)
+            # The guides come before the question, so every such prompt opens the same way.
+            self.assertLess(prompt.index("Scanned pages"), prompt.index("How do you read scanned PDFs?"))
 
     def test_the_description_is_the_readme_introduction_and_highlights(self):
         import tempfile

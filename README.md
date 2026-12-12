@@ -40,10 +40,11 @@ uv run python Jarvis.py /path/to/your/documents
 
 | Guide | What it covers |
 |---|---|
-| [Installation](docs/installation.md) | System requirements, Ollama and models, the vector backend, native tools, verifying the install |
-| [How Jarvis works](docs/architecture.md) | Document extraction & OCR, hybrid retrieval, conversation & output, the math lane |
-| [Configuration](docs/configuration.md) | Every environment variable, grouped by purpose |
-| [External data (MCP)](docs/mcp.md) | MCP connectors, transports, OAuth sign-in, what leaves your machine |
-| [Domain corpora and docsync](docs/domains-and-sync.md) | Routed subject corpora, refreshing remote sources, local mail refresh |
-| [Tests and evaluation](docs/testing.md) | The fast test suite, evaluation harnesses, the regression gate |
-| [Source layout](docs/layout.md) | What lives where in the repository |
+| [Installation](docs/installation.md) | System requirements, Ollama and the language model, the embedding and voice models, the vector database (Milvus), native tools, verifying the install |
+| [Using Jarvis](docs/usage.md) | Asking questions at the prompt (long or pasted text, a file as the question, cancelling and quitting), asking about one file, clarifying questions, the References list, spoken answers and the voices |
+| [How Jarvis works](docs/architecture.md) | Reading documents and OCR, hybrid keyword and vector search, how answers are drafted, reviewed and checked against the evidence, follow-up questions, questions outside your documents, how answers are printed and read aloud, the math lane |
+| [Configuration](docs/configuration.md) | Every environment variable (setting), grouped by purpose: storage, retrieval, OCR, voice, external data, performance, debugging |
+| [External data (MCP)](docs/mcp.md) | Live sources such as current U.S. tax law and federal regulations: how they are chosen, sign-in, protection against untrusted content, what leaves your machine |
+| [Domain corpora and docsync](docs/domains-and-sync.md) | Subject corpora such as federal benefits handbooks and your email, refreshing web and mail sources, Full Disk Access |
+| [Tests and evaluation](docs/testing.md) | The fast test suite, evaluation harnesses, the regression gate that checks changes before release |
+| [Source layout](docs/layout.md) | What lives where in the repository: which folder and file holds each part |

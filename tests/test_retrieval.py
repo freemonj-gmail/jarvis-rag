@@ -266,6 +266,22 @@ class QueryLexiconTests(unittest.TestCase):
         single = "When was the lamp delivered?"
         self.assertEqual(_retrieval_query_variants(single), _retrieval_query_variants(single + "\n"))
 
+    def test_a_pasted_block_is_one_message_whose_question_can_come_first(self):
+        # A pasted block's own line breaks once split it like a merged follow-up:
+        # its last paragraph was searched first and handed to the model as the question.
+        from types import SimpleNamespace
+        from jarvisrag.answer.pipeline import _understand
+        from jarvisrag.text.query import _latest_user_turn, _retrieval_query_variants
+
+        block = ("What can you tell me about this below?\x1b\n"
+                 "Version 3 improves speaker similarity.\n\nA language pack is released alongside it.")
+        turn = _understand(block, {}, SimpleNamespace(llm=None))
+        self.assertEqual(turn.user_query, "What can you tell me about this below? Version 3 improves "
+                                          "speaker similarity. A language pack is released alongside it.")
+        self.assertFalse(turn.is_follow_up)
+        self.assertEqual(_latest_user_turn(turn.effective_query), turn.user_query)
+        self.assertIn("What can you tell me about this below?", _retrieval_query_variants(turn.effective_query)[0])
+
 
 class HomeReserveSemanticOrderTests(unittest.TestCase):
     """The reserved launch-folder slots go to the chunks closest in meaning to the

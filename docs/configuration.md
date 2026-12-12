@@ -69,7 +69,7 @@ development, not day-to-day use.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `JARVIS_ENABLE_MCP` | `0` | Force-enable the MCP layer regardless of the registry. The packaged registry already sets `settings.enabled=true`, so the layer is **on by default**; each connector still only fires when a query matches it and has credentials. See [External data via MCP connectors](mcp.md#external-data-via-mcp-connectors) |
+| `JARVIS_ENABLE_MCP` | `0` | Force-enable the MCP layer regardless of the registry. The packaged registry already sets `settings.enabled=true`, so the layer is **on by default**; each connector still only fires when a query matches it and has credentials. Leaving this `0` does **not** turn the layer off: to turn it off, set `settings.enabled` to `false` in the registry (or point `JARVIS_MCP_CONFIG` at a registry that does). See [External data via MCP connectors](mcp.md#external-data-via-mcp-connectors) |
 | `JARVIS_MCP_CONFIG` | _(packaged registry)_ | Path to a custom MCP registry; empty uses `jarvisrag/mcp/registry.json` (pure data; add a source = add an entry) |
 | `JARVIS_MCP_TIMEOUT` | `20` | Per-call timeout (seconds) for an MCP request |
 | `JARVIS_MCP_TOKEN_CACHE` | `jarvis_storage/.mcp_tokens.json` | Where OAuth tokens are cached (written `0600`, holds tokens only, gitignored) |

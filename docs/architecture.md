@@ -91,15 +91,39 @@ not trigger re-embedding.
 Jarvis keeps lightweight conversational state across turns in a single session:
 
 - **Knows itself.** A question about Jarvis ("What is your name?", "Who am I talking
-  to?", "What can you do?") is recognised by meaning, with the same routing step that
-  chooses MCP sources, and answered in the first person from the README's
-  introduction and Highlights, so the answer follows the documentation. "What is
-  your name?" gets "My name is Jarvis. How can I help you?"; "What are you?" gets a
-  short, plain-language list of abilities. A question about the user ("What is my
-  name?") is not caught; if one is routed here anyway, the answer step declines it
-  and the normal pipeline answers. On 64 labelled questions (20 held out from
-  tuning), every one was handled correctly. The check adds about 0.1 s to other
-  questions; a self answer takes about 0.6 s.
+  to?", "What can you do?", "How do you read scanned PDFs?", "Which embedding model
+  does Jarvis use?", "How do I quit?") is recognised by meaning, with the same routing
+  step that chooses MCP sources, and answered in the first person from the README's
+  introduction and Highlights and every guide the README's documentation table links
+  to, so the answer follows the documentation. "What is your name?" gets "My name is
+  Jarvis. How can I help you?"; "What are you?" gets a short, plain-language list of
+  abilities; a question about how Jarvis works or how to use it is explained from the
+  guides, naming a command or setting only when you need one. If the documentation
+  does not give the detail asked for, Jarvis says so rather than guessing. A question
+  only partly about Jarvis ("What is this release note about, and is Jarvis using
+  it?") is answered on both parts, the other part from the text it was asked about.
+  The line is drawn by structure: how Jarvis finds facts, what it is built from or
+  uses, and how to use it are about Jarvis; the facts it would look up for you ("Is
+  the child tax credit refundable?", "What is my name?") are not, and are answered
+  normally; if one is routed here anyway, the answer step declines it. Text you
+  paste is never taken as information about Jarvis: every statement an answer makes
+  about Jarvis is then checked against the description and the guides, as every
+  document answer is checked against its evidence. A statement they do not support
+  ("the model I use is <the version named in your pasted text>") sends the answer
+  back once, and if the retry still makes one, Jarvis says it does not have that
+  detail. The documentation is the same for every such question and comes before it
+  in the prompt, so the model's prompt cache serves it after the first. Measured on
+  64 labelled questions about Jarvis's workings and use (36 held out from tuning):
+  60 answers gave every required fact (with the README alone, 12 of the first 48 did),
+  3 were passed to the normal pipeline and 1 left out a detail; none answered wrongly.
+  None of 98 questions on other subjects (tax law, federal benefits, your own
+  documents, everyday how-to) or 5 questions about pasted text was taken as a
+  question about Jarvis. Four messages that ask about Jarvis next to pasted text, 6
+  runs each: no false statement about Jarvis in 24 answers (a question next to text
+  naming another version of a model Jarvis uses was right in 9 of 12 runs and
+  answered "I do not have that detail" in 3). The 64 earlier name-and-abilities
+  questions are all still handled correctly. The check adds about 0.1 s to other
+  questions; a self answer takes about 1 s (about 5 s for the first in a session).
 - **Follow-ups understood by meaning.** The model judges whether each new message
   continues the previous exchange or starts a new question, so "How long did **he**
   work **there**?" and a short "And for heads of household?" carry the previous
@@ -131,9 +155,10 @@ Jarvis keeps lightweight conversational state across turns in a single session:
   compared by value, so "2.54" matches "2.540". An answer stating a figure from
   nowhere is sent back with that figure named, and the earlier answer is replaced
   by an evidence-based fallback if the retries do not fix it.
-- **Clean source list.** The printed answer keeps its values and inline
-  citations, followed by a de-duplicated **References** block listing each unique
-  source (`file (page N)`) once — instead of repeating the whole answer.
+- **Clean source list.** The printed answer keeps its values, dates and names, but
+  its citations move out of the sentences into a de-duplicated **References** block
+  that lists each unique source (`file (page N)`) once; a file name woven into a
+  sentence reads "the document" (see [Using Jarvis](usage.md#the-references-list)).
 - **Citations are never spoken.** Text-to-speech reads the answer's prose and
   values but never reads filenames, extensions, or page numbers aloud, nor a
   citation the model writes in the words of the answer's own source labels (such

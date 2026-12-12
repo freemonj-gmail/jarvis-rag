@@ -21,6 +21,7 @@ from jarvisrag.speech import _resolve_spoken_tokens, SilentSpeaker, _spoken_resp
 from jarvisrag.text.query import (
     _effective_query_for_turn,
     _is_negative_evidence_feedback,
+    _one_message,
     _query_anchor_terms,
     _query_requests_authoring,
     _query_requests_corpus_details,
@@ -135,6 +136,7 @@ def handle_query(
 def _understand(user_query: str, prior: dict[str, object], runtime: QueryRuntime) -> Turn:
     """The question this turn really asks: a follow-up is merged with the turn it
     continues, source hints are noted, and so is a rejection of the last evidence."""
+    user_query = _one_message(user_query)
     turn = Turn(user_query=user_query, prior=prior)
     turn.effective_query, turn.is_follow_up, turn.source_hints = _effective_query_for_turn(
         user_query, prior, _turn_continues_previous(user_query, prior, getattr(runtime, "llm", None))
