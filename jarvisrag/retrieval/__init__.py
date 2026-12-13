@@ -565,12 +565,86 @@ def _hybrid_enabled() -> bool:
     return os.environ.get("JARVIS_HYBRID", "1") != "0"
 
 
+# Bump when what the saved keyword index holds, or how it is built, changes.
+_KEYWORD_INDEX_FORMAT = "1"
+_KEYWORD_FINGERPRINT_FILE = "jarvis_fingerprint.txt"
+
+
+def _keyword_index_fingerprint(docstore: Any) -> str:
+    """A digest of everything the BM25 index is built from and returns: each
+    chunk's id, the text it indexes (the chunk with its embedded metadata) and
+    its full metadata, plus the tokenizer settings and library versions. Any
+    change means the saved index no longer matches and is rebuilt."""
+    import json
+    from importlib.metadata import version
+
+    from llama_index.core.schema import MetadataMode
+
+    digest = hashlib.sha256()
+    for part in (_KEYWORD_INDEX_FORMAT, version("bm25s"), version("llama-index-retrievers-bm25"),
+                 version("PyStemmer"), "english", "en", r"(?u)\b\w\w+\b"):
+        digest.update(part.encode("utf-8") + b"\0")
+    # docstore.docs builds a new dict of every chunk on each access: read it once.
+    nodes = docstore.docs
+    for node_id in sorted(nodes):
+        node = nodes[node_id]
+        digest.update(node_id.encode("utf-8") + b"\0")
+        digest.update(node.get_content(metadata_mode=MetadataMode.EMBED).encode("utf-8") + b"\0")
+        digest.update(json.dumps(node.metadata or {}, sort_keys=True, default=str).encode("utf-8") + b"\0")
+    return digest.hexdigest()
+
+
+def _keyword_retriever(docstore: Any, top_k: int, folder: Optional[str], doc_count: int) -> Any:
+    """The BM25 retriever over ``docstore``: loaded from ``folder`` when the index
+    saved there was built from exactly these chunks, otherwise built (minutes on
+    a large corpus) and saved there for the next start. Loading gives the same
+    rankings as building. Without a folder it is built in memory, as before."""
+    import shutil
+
+    from llama_index.retrievers.bm25 import BM25Retriever
+
+    fingerprint = _keyword_index_fingerprint(docstore) if folder else ""
+    if folder:
+        try:
+            with open(os.path.join(folder, _KEYWORD_FINGERPRINT_FILE), encoding="utf-8") as handle:
+                saved = handle.read().strip()
+        except OSError:
+            saved = ""
+        if saved == fingerprint:
+            try:
+                with Spinner(f"Loading keyword index ({doc_count} chunks)"):
+                    retriever = BM25Retriever.from_persist_dir(folder)
+                retriever.similarity_top_k = top_k
+                return retriever
+            except Exception as exc:  # noqa: BLE001 - a damaged copy is rebuilt below
+                print(f"[jarvis] Saved keyword index could not be read ({type(exc).__name__}); rebuilding it.")
+    with Spinner(f"Building keyword index ({doc_count} chunks)"):
+        retriever = BM25Retriever.from_defaults(docstore=docstore, similarity_top_k=top_k)
+    if folder:
+        # Written beside the target and swapped in whole, with the fingerprint
+        # last, so an interrupted save is never taken for a complete one.
+        staging = f"{folder}.saving"
+        try:
+            shutil.rmtree(staging, ignore_errors=True)
+            os.makedirs(staging)
+            retriever.persist(staging)
+            with open(os.path.join(staging, _KEYWORD_FINGERPRINT_FILE), "w", encoding="utf-8") as handle:
+                handle.write(fingerprint)
+            shutil.rmtree(folder, ignore_errors=True)
+            os.replace(staging, folder)
+        except Exception as exc:  # noqa: BLE001 - the index in memory still works
+            shutil.rmtree(staging, ignore_errors=True)
+            print(f"[jarvis] Could not save the keyword index ({type(exc).__name__}); it will be rebuilt next start.")
+    return retriever
+
+
 def build_hybrid_retriever(
     index: object,
     dense_top_k: int,
     bm25_top_k: Optional[int] = None,
     fusion_top_k: Optional[int] = None,
     llm: Optional[Any] = None,
+    keyword_index_dir: Optional[str] = None,
 ) -> object:
     """Build Jarvis's default retriever: a hybrid fusion of BM25 (sparse
     lexical) and dense vector retrieval, merged with Reciprocal Rank Fusion.
@@ -579,6 +653,10 @@ def build_hybrid_retriever(
     is full of exact tokens -- names, dates, dollar amounts, IDs, defined terms
     -- where embedding search underperforms. BM25 closes that recall gap at the
     candidate-generation stage while the dense path keeps semantic matching.
+
+    The BM25 index is Jarvis's own (not the vector store's), so the vector store
+    can be replaced. With ``keyword_index_dir`` it is saved there and reloaded on
+    later starts while the chunks are unchanged.
 
     Opt out with JARVIS_HYBRID=0 to use dense-only.
 
@@ -593,7 +671,7 @@ def build_hybrid_retriever(
         return dense_retriever
 
     try:
-        from llama_index.retrievers.bm25 import BM25Retriever
+        from llama_index.retrievers.bm25 import BM25Retriever  # noqa: F401 - availability check
         from llama_index.core.retrievers import QueryFusionRetriever
     except Exception as e:
         print(f"[jarvis] Hybrid retrieval unavailable (BM25/fusion import failed: {e}); using dense-only.")
@@ -618,12 +696,7 @@ def build_hybrid_retriever(
     bm25_k = bm25_top_k or dense_top_k
     fusion_k = fusion_top_k or dense_top_k
     try:
-        # Tokenizes every chunk: minutes on a large corpus (e.g. the mail index).
-        with Spinner(f"Building keyword index ({doc_count} chunks)"):
-            bm25_retriever = BM25Retriever.from_defaults(
-                docstore=docstore,
-                similarity_top_k=bm25_k,
-            )
+        bm25_retriever = _keyword_retriever(docstore, bm25_k, keyword_index_dir, doc_count)
         fusion = QueryFusionRetriever(
             [dense_retriever, bm25_retriever],
             similarity_top_k=fusion_k,

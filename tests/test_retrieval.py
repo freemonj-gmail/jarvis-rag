@@ -283,6 +283,51 @@ class QueryLexiconTests(unittest.TestCase):
         self.assertIn("What can you tell me about this below?", _retrieval_query_variants(turn.effective_query)[0])
 
 
+class SavedKeywordIndexTests(unittest.TestCase):
+    """The BM25 index is saved beside the docstore and reloaded while the chunks
+    are unchanged; any change to a chunk's text or metadata rebuilds it."""
+
+    @staticmethod
+    def _store(extra: str = ""):
+        from llama_index.core.storage.docstore import SimpleDocumentStore
+
+        store = SimpleDocumentStore()
+        store.add_documents([
+            TextNode(id_="a", text="The roof was replaced in spring by Acme Roofing.", metadata={"file_name": "roof.pdf"}),
+            TextNode(id_="b", text="The furnace filter is changed every quarter.", metadata={"file_name": "hvac.pdf" + extra}),
+            TextNode(id_="c", text="Property tax is paid through escrow each year.", metadata={"file_name": "tax.pdf"}),
+        ])
+        return store
+
+    def test_a_saved_index_is_reloaded_until_a_chunk_changes(self):
+        import tempfile
+        from llama_index.core.schema import QueryBundle
+        from llama_index.retrievers.bm25 import BM25Retriever
+        from jarvisrag.retrieval import _keyword_retriever
+
+        def ranking(retriever):
+            return [n.node.node_id for n in retriever.retrieve(QueryBundle("who replaced the roof"))]
+
+        with tempfile.TemporaryDirectory() as folder:
+            saved = os.path.join(folder, "keyword_index")
+            built = _keyword_retriever(self._store(), 2, saved, 3)
+            self.assertTrue(os.path.isfile(os.path.join(saved, "jarvis_fingerprint.txt")))
+            with patch.object(BM25Retriever, "from_defaults", side_effect=AssertionError("rebuilt")):
+                loaded = _keyword_retriever(self._store(), 2, saved, 3)
+            self.assertEqual(ranking(loaded), ranking(built))
+            self.assertEqual(loaded.similarity_top_k, 2)
+            # A metadata change (not in the indexed text) still rebuilds: results carry metadata.
+            with patch.object(BM25Retriever, "from_defaults", wraps=BM25Retriever.from_defaults) as build:
+                _keyword_retriever(self._store(extra=" renamed"), 2, saved, 3)
+            self.assertEqual(build.call_count, 1)
+            # A damaged saved copy is rebuilt, not fatal.
+            for name in os.listdir(saved):
+                if name != "jarvis_fingerprint.txt":
+                    os.remove(os.path.join(saved, name))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ranking(_keyword_retriever(self._store(extra=" renamed"), 2, saved, 3)), ranking(built))
+
+
 class HomeReserveSemanticOrderTests(unittest.TestCase):
     """The reserved launch-folder slots go to the chunks closest in meaning to the
     question, even when they share no words with it and search never returned them."""

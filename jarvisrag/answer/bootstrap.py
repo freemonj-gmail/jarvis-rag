@@ -577,6 +577,7 @@ def _build_domains(embed_model, llm) -> list[Domain]:
             continue
         retriever = build_hybrid_retriever(
             domain_index, dense_top_k=top_k, bm25_top_k=top_k, fusion_top_k=top_k, llm=llm,
+            keyword_index_dir=os.path.join(domain_persist, "keyword_index"),
         )
         domains.append(Domain(
             name=doc_set.name,
@@ -631,6 +632,9 @@ def build_runtime(input_dir: str) -> QueryRuntime:
             bm25_top_k=int(os.environ.get("JARVIS_BM25_TOP_K", retrieval_top_k)),
             fusion_top_k=int(os.environ.get("JARVIS_FUSION_TOP_K", retrieval_top_k)),
             llm=llm,
+            # An in-memory index is rebuilt every start, so its keyword index is too.
+            keyword_index_dir=(None if active_vector_backend == "memory"
+                               else os.path.join(PERSIST_DIR, "keyword_index")),
         )
         doc_query_engine = doc_index.as_query_engine(
             llm=llm,

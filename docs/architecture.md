@@ -82,9 +82,14 @@ flowchart LR
 
 Hybrid degrades gracefully: if the BM25 package is unavailable or the docstore is
 empty, Jarvis logs the reason and uses dense-only retrieval so queries never
-hard-fail. BM25 builds in-memory from the already-loaded docstore at startup, so
-it is independent of the Milvus embedding / reindex-skip path — enabling it does
-not trigger re-embedding.
+hard-fail. BM25 is Jarvis's own index, not the vector store's, so the vector store
+can be replaced without losing keyword search. It is built from the already-loaded
+docstore, independent of the Milvus embedding / reindex-skip path (enabling it does
+not trigger re-embedding), and saved beside the docstore (`keyword_index/`): later
+starts reload it in seconds while the chunks are unchanged, instead of rebuilding it
+(about 35 s for a 275,000-chunk mail corpus). Any change to a chunk's text or
+metadata, or to the tokenizer, rebuilds it; a reloaded index ranks exactly like a
+freshly built one.
 
 ## Conversation & output
 
