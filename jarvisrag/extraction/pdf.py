@@ -108,7 +108,13 @@ class TablePDFReader:
         if tabula is not None:
             try:
                 with suppress_java_warnings():
-                    tables = tabula.read_pdf(file_path, pages='all', multiple_tables=True)
+                    # tabula runs Java in a separate process and relays its stderr
+                    # into Python logging as one "Got stderr: ..." record, which
+                    # JavaWarningFilter drops only on handlers that existed when it
+                    # was installed; PDFBox font warnings ("No Unicode mapping for
+                    # CID+51 ...", one per glyph) still reached the terminal.
+                    # silent=True starts Java with its logging off.
+                    tables = tabula.read_pdf(file_path, pages='all', multiple_tables=True, silent=True)
                 for i, table in enumerate(tables):
                     if not table.empty:
                         table_text = table.to_string(index=False)
