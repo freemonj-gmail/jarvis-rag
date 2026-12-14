@@ -24,7 +24,7 @@ it is no longer on the verbatim-text path.
 > **Note on the Surya stage.** The confidence-routed pipeline also contains an
 > integrated Surya layout + recognition stage (`JARVIS_ENABLE_SURYA`), but it is
 > **dormant by default and not part of the active OCR path**. Current `surya-ocr`
-> releases pin `pillow<11`, which conflicts with this project's `pillow>=12.2.0`,
+> releases pin `pillow<11`, which conflicts with this project's `pillow>=13.0.0`,
 > so Surya is intentionally **not declared as a dependency** and does not resolve
 > in the standard environment. The integration is retained on purpose — like
 > unused SDK surface kept for forward compatibility — so the stage can be enabled
@@ -33,6 +33,15 @@ it is no longer on the verbatim-text path.
 
 To disable Apple Vision OCR on macOS (e.g. to force the cross-platform OCR path),
 set `JARVIS_ENABLE_APPLE_OCR=0`.
+
+Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`) and web pages (`.html`,
+`.htm`, and saved `.mhtml` pages) are read by Docling. Word page headers and
+footers are kept, because they often carry document text such as a reference
+number. A web page's site menus (`<nav>` and `role="navigation"` blocks) are
+removed before reading, so the same menu links on every page of a site do not
+crowd the page's own content out of search results. Cached extractions of these
+files are keyed to the installed Docling version, so a Docling upgrade re-reads
+them on the next start; other file types keep their cache.
 
 ## Retrieval architecture (hybrid search)
 

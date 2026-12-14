@@ -222,7 +222,9 @@ def load_documents_with_cache(
             continue
         mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
         size = stat.st_size
-        extractor_sig = _extractor_signature(file_path)
+        extractor_sig = _extractor_signature(
+            file_path, (file_extractor or {}).get(os.path.splitext(file_path)[1].lower())
+        )
         cache_path = _extraction_cache_path(cache_dir, file_path)
         cached: Optional[Dict[str, Any]] = None
         if os.path.isfile(cache_path):

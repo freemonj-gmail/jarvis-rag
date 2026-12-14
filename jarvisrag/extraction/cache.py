@@ -47,13 +47,14 @@ EMAIL_EXTRACTION_VERSION = 1
 _EMAIL_EXTENSIONS = (".emlx",)
 
 
-def _extractor_signature(file_path: str) -> str:
+def _extractor_signature(file_path: str, reader: Any = None) -> str:
     """A per-file extractor signature that varies only for file types whose
-    reader output can change independently of the global cache version. Empty
-    for every other file so unrelated caches are never invalidated."""
+    reader output can change independently of the global cache version (email,
+    and any reader that publishes a ``cache_signature``). Empty for every other
+    file so unrelated caches are never invalidated."""
     if file_path.lower().endswith(_EMAIL_EXTENSIONS):
         return f"emlx{EMAIL_EXTRACTION_VERSION}"
-    return ""
+    return getattr(reader, "cache_signature", "") or ""
 
 
 def _extraction_cache_path(cache_dir: str, file_path: str) -> str:

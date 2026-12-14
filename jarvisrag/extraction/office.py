@@ -5,6 +5,7 @@ PowerPoint, Docling/Unstructured office parsing, saved MHTML pages, and the
 deferred wrapper that builds a heavy reader on first use.
 """
 
+import io
 import os
 import tempfile
 import zipfile
@@ -112,6 +113,53 @@ class DoclingReader:
     _converter = None
     _fallback = None
 
+    @property
+    def cache_signature(self) -> str:
+        """Docling's output changes between releases, so cached extractions are
+        keyed to the installed version and to the content layers exported."""
+        from importlib.metadata import version
+
+        return f"docling{version('docling')};docx-layers=body+furniture;html-nav=dropped"
+
+    @staticmethod
+    def _without_navigation(html: bytes) -> bytes:
+        # Site menus (<nav>, role="navigation") repeat on every page of a site
+        # and are not page content; Docling keeps them as body text whenever
+        # the page's first heading sits inside the menu.
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(html, "html.parser")
+        for menu in soup.find_all(
+            lambda tag: tag.name == "nav" or str(tag.get("role") or "").lower() == "navigation"
+        ):
+            menu.decompose()
+        return soup.encode("utf-8")
+
+    def _convert(self, file_path_str):
+        converter = self._get_converter()
+        if not file_path_str.lower().endswith((".html", ".htm")):
+            return converter.convert(file_path_str)
+        from docling.datamodel.base_models import DocumentStream
+
+        with open(file_path_str, "rb") as handle:
+            html = self._without_navigation(handle.read())
+        return converter.convert(
+            DocumentStream(name=os.path.basename(file_path_str), stream=io.BytesIO(html))
+        )
+
+    @staticmethod
+    def _markdown(document, input_format) -> str:
+        # Docling files Word page headers and footers under the furniture layer,
+        # which its default export skips; they carry document text.
+        from docling.datamodel.base_models import InputFormat
+        from docling_core.types.doc.common.content_layer import ContentLayer
+
+        if input_format == InputFormat.DOCX:
+            return document.export_to_markdown(
+                included_content_layers={ContentLayer.BODY, ContentLayer.FURNITURE}
+            )
+        return document.export_to_markdown()
+
     @classmethod
     def _get_converter(cls):
         if cls._converter is None:
@@ -154,8 +202,8 @@ class DoclingReader:
         file_path_str = str(file_path)
         file_name = os.path.basename(file_path_str)
         try:
-            result = self._get_converter().convert(file_path_str)
-            text = normalize_text(result.document.export_to_markdown())
+            result = self._convert(file_path_str)
+            text = normalize_text(self._markdown(result.document, result.input.format))
         except Exception as e:
             return self._fallback_load(file_path_str, file_name, str(e))
         if not text:
@@ -188,6 +236,10 @@ class MHTMLReader:
 
     def __init__(self, html_reader):
         self._html_reader = html_reader
+
+    @property
+    def cache_signature(self) -> str:
+        return getattr(self._html_reader, "cache_signature", "")
 
     @staticmethod
     def _extract_html(file_path_str: str) -> Optional[str]:

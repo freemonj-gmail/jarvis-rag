@@ -319,6 +319,66 @@ class SmokeTests(unittest.TestCase):
     def test_page_tail_carry(self):
         check_page_tail_carry()
 
+    def test_reader_cache_signature_refreshes_extraction(self):
+        import tempfile
+        from llama_index.core.schema import Document as LlamaDocument
+        from jarvisrag.extraction.extractors import load_documents_with_cache
+
+        class VersionedReader:
+            cache_signature = "reader1"
+            calls = 0
+
+            def load_data(self, file_path, **kwargs):
+                VersionedReader.calls += 1
+                return [LlamaDocument(text=f"{self.cache_signature} text", metadata={"file_path": str(file_path)})]
+
+        reader = VersionedReader()
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus, cache = os.path.join(tmp, "corpus"), os.path.join(tmp, "cache")
+            os.makedirs(corpus)
+            with open(os.path.join(corpus, "doc.ver"), "w") as handle:
+                handle.write("x")
+            load = lambda: [d.text for d in load_documents_with_cache(corpus, [".ver"], {".ver": reader}, cache)]
+            self.assertEqual(load(), ["reader1 text"])
+            self.assertEqual(load(), ["reader1 text"])
+            self.assertEqual(VersionedReader.calls, 1, "an unchanged signature must reuse the cache")
+            VersionedReader.cache_signature = "reader2"
+            self.assertEqual(load(), ["reader2 text"])
+            self.assertEqual(VersionedReader.calls, 2, "a new reader signature must re-extract")
+
+    def test_docx_page_header_is_extracted(self):
+        import tempfile
+        import docx
+        from jarvisrag.extraction.office import DoclingReader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "header.docx")
+            document = docx.Document()
+            document.sections[0].header.paragraphs[0].text = "Announcement Number 4711"
+            document.add_paragraph("The body paragraph of the letter.")
+            document.save(path)
+            text = " ".join(d.text for d in DoclingReader().load_data(path))
+        self.assertIn("The body paragraph", text)
+        self.assertIn("Announcement Number 4711", text)
+
+    def test_html_site_menu_is_not_extracted(self):
+        import tempfile
+        from jarvisrag.extraction.office import DoclingReader
+
+        page = (
+            "<html><body><header><nav><h2>Main menu</h2><ul><li><a href='/a'>Menu credit link</a></li></ul></nav>"
+            "<div role='navigation'><a href='/b'>Side menu link</a></div></header>"
+            "<main><h1>Contribution limits</h1><p>The limit is $1,234 for the year.</p></main></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "page.html")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(page)
+            text = " ".join(d.text for d in DoclingReader().load_data(path))
+        self.assertIn("$1,234", text)
+        self.assertNotIn("Menu credit link", text)
+        self.assertNotIn("Side menu link", text)
+
     def test_oversized_metadata_is_capped(self):
         from llama_index.core.schema import Document as LlamaDocument
         from jarvisrag.extraction.indexing import (
