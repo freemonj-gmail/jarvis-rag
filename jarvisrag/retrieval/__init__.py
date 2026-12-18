@@ -138,9 +138,19 @@ def _extraction_quality(metadata: dict) -> float:
         return 1.0
 
 
+def _is_file_inventory(node: object) -> bool:
+    """The list of every file read (built at startup, metadata is_file_list):
+    an inventory, not content. Questions about which files there are have their
+    own direct answer; as evidence it only adds file names and paths, which an
+    evidence summary then shows as a line of "the document" placeholders."""
+    return bool((getattr(node, "metadata", None) or {}).get("is_file_list"))
+
+
 def _source_nodes_to_evidence_lines(source_nodes: list[object], max_items: int = 8) -> list[str]:
     evidence_lines = []
     for node in source_nodes[:max_items]:
+        if _is_file_inventory(node):
+            continue
         try:
             node_text = (node.get_content() or "").strip()
         except Exception:
@@ -204,6 +214,8 @@ def _source_nodes_to_query_evidence_lines(
     total_node_count = 0
     selected_ids: set[object] = set()
     for node in source_nodes:
+        if _is_file_inventory(node):
+            continue
         try:
             node_text = (node.get_content() or "").strip()
         except Exception:

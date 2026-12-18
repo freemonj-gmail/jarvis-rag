@@ -18,8 +18,8 @@ parsing, on-device OCR, a Milvus / local vector store, and optional text-to-spee
   as reliably as meaning.
 - **Grounded answers.** Answers are drafted from the retrieved evidence, reviewed
   against it, and cite their sources; follow-up questions are understood by meaning.
-- **Exact math.** Self-contained calculations are answered deterministically, without
-  a model.
+- **Exact math.** Self-contained calculations, and calculations on figures found in
+  your documents, are computed deterministically; the model never does the arithmetic.
 - **Optional live data.** Model Context Protocol (MCP) connectors add current facts
   (e.g. U.S. tax law) as top-precedence evidence. Only the question text is sent to
   such a source, behind an outbound PII guard.

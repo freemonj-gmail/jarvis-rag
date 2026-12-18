@@ -923,6 +923,34 @@ class DomainCascadeTests(unittest.TestCase):
                 ans._cascade_domain_answer("q", self._domains(), [], llm=Mock())
             )
 
+    def test_an_answer_for_an_earlier_period_is_not_adopted(self):
+        # An old email can give a since-changed rule or amount; adopted as the
+        # answer it would read as current. The next domain is tried instead.
+        import jarvisrag.answer.pipeline as ans
+
+        def answer(query, evidence, llm):
+            if any("mail" in line for line in evidence):
+                return ("The fee was $10 under the old schedule.", True, "ok")
+            return ("The fee is $12.", True, "ok")
+
+        def outdated(query, text, sources, llm):
+            return "old schedule" in text
+
+        with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
+        ), _patch_answer("_corpus_relevance", side_effect=lambda q, index: 1.0 if index == "mail-index" else 0.5
+        ), _patch_answer("_answer_with_review_loop", side_effect=answer
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
+        ), _patch_answer("_answer_is_outdated", side_effect=outdated) as check:
+            out = ans._cascade_domain_answer("What is the fee?", self._two_domains(), [], llm=Mock())
+        self.assertEqual(out["domain_names"], ["reference"])
+        self.assertEqual(out["response_text"], "The fee is $12.")
+        self.assertEqual(check.call_args_list[0].args[2], ["mail.doc"])  # judged with its sources
+        with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
+        ), _patch_answer("_answer_with_review_loop", return_value=("The fee was $10 under the old schedule.", True, "ok")
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
+        ), _patch_answer("_answer_is_outdated", side_effect=outdated):
+            self.assertIsNone(ans._cascade_domain_answer("What is the fee?", self._two_domains(), [], llm=Mock()))
+
     @staticmethod
     def _two_domains():
         return [

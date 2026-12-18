@@ -21,11 +21,19 @@ _CITATION_FILE_EXT = (
 )
 
 
+# Label on each evidence line holding a result Jarvis computed
+# (jarvisrag/answer/calculations.py). The model cites it like a source,
+# "(Calculated by Jarvis)", but it names no document, so it is dropped with the
+# other inline citations.
+CALCULATED_LABEL = "Calculated by Jarvis"
+
+
 _INLINE_CITATION_RE = re.compile(
     r"\s*(?:"
     r"\([^()\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^()\n]*?\)"
     # The same citation in square brackets ("[report.pdf, page 3]").
     r"|\[[^\[\]\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^\[\]\n]*?\]"
+    r"|[\(\[]\s*" + re.escape(CALCULATED_LABEL) + r"\s*[\)\]]"
     r")",
     re.IGNORECASE,
 )
@@ -84,7 +92,7 @@ _SPEECH_DOC_RUN_RE = re.compile(
 )
 
 
-def _strip_source_filenames_for_speech(text: str) -> str:
+def _strip_source_filenames_for_speech(text: str, source_labels: Iterable[str] = ()) -> str:
     """Neutralize bare in-prose source filenames so TTS never reads them aloud.
 
     `_strip_inline_citations` already removes fully parenthetical citations like
@@ -94,13 +102,14 @@ def _strip_source_filenames_for_speech(text: str) -> str:
     token would leave a broken spoken sentence. Each bare filename (with any
     trailing page reference) is replaced by the neutral phrase "the document",
     and consecutive replacements joined by commas/"and" collapse to "the
-    documents". Spoken path only; printed output keeps the real filenames and
-    the dedicated 'References' block. Casing is irrelevant because the result is
-    fed to the speech engine, never displayed."""
+    documents". ``source_labels`` are the labels of the answer's evidence, so
+    a source name with spaces is replaced whole. Spoken path only; printed
+    output keeps the real filenames and the dedicated 'References' block.
+    Casing is irrelevant because the result is fed to the speech engine, never
+    displayed."""
     if not text:
         return text
-    spoken = _SOURCE_REFERENCE_RE.sub("the document", text)
-    spoken = _SPEECH_DOC_RUN_RE.sub("the documents", spoken)
+    spoken = _replace_source_names(text, "the document", source_labels)
     # Tidy artifacts: space before punctuation and collapsed space runs.
     spoken = re.sub(r"\s+([.,;:!?])", r"\1", spoken)
     spoken = re.sub(r"[ \t]{2,}", " ", spoken)
@@ -156,10 +165,60 @@ def _source_label_words(source_labels: Iterable[str]) -> frozenset[str]:
 # captured too. This lets the printed 'References' block list each unique source
 # once instead of repeating the whole answer. `(?i:...)` keeps the extension and
 # page keyword case-insensitive while the leading-acronym class stays uppercase.
+_PAGE_SUFFIX = r"(?:\s*[\(,]\s*(?i:on\s+)?(?i:pages?)\s*(?P<page>\d+)(?:\s*\))?)?"
+
+
+# A file name in double quotes ('"report.pdf"') is replaced with its quotes; the
+# name itself never starts with a quote, so it is not listed or replaced with one.
 _SOURCE_REFERENCE_RE = re.compile(
     # A filename token may hold a balanced "[...]" ("report [final].pdf") but not a
     # lone bracket, so a bracketed citation ("FERS [report.pdf, page 3]") does not
     # glue the word before it onto the filename.
-    r"(?P<file>(?:[A-Z0-9][A-Z0-9._%\-]+\s+)*(?:[^\s(),\[\]]|\[[^\s(),\[\]]*\])+\.(?i:" + _CITATION_FILE_EXT + r"))"
-    r"(?:\s*[\(,]\s*(?i:on\s+)?(?i:pages?)\s*(?P<page>\d+)\s*\)?)?",
+    r"(?P<quote>[\"\u201c])?"
+    r"(?P<file>(?:[A-Z0-9][A-Z0-9._%\-]+\s+)*(?![\"\u201c\u201d])"
+    r"(?:[^\s(),\[\]]|\[[^\s(),\[\]]*\])+\.(?i:" + _CITATION_FILE_EXT + r"))"
+    r"(?(quote)[\"\u201d])" + _PAGE_SUFFIX,
 )
+
+
+# The file name a source label starts with: "report.pdf, page 3" -> "report.pdf".
+_LABEL_FILE_RE = re.compile(r"(.+?\.(?i:" + _CITATION_FILE_EXT + r"))(?=$|,|\s*\()")
+
+
+# An article left in front of the placeholder: 'The "report.pdf" lists' reads
+# "The the document lists" once the name is replaced. ("that" is left out: it is
+# also a conjunction, as in "shows that the document ...".)
+_ARTICLE_BEFORE_PLACEHOLDER_RE = re.compile(r"\b(the|a|an|this)\s+the (documents?)\b", re.IGNORECASE)
+
+
+def _spaced_source_names(source_labels: Iterable[str]) -> list[str]:
+    """The file names in the answer's source labels that contain spaces, longest
+    first. A name without spaces is one token that ``_SOURCE_REFERENCE_RE``
+    matches whole; a spaced name in ordinary words ("Make a payment _ Bank.pdf")
+    can only be told apart from the prose around it by knowing the name."""
+    names = set()
+    for label in source_labels or ():
+        match = _LABEL_FILE_RE.match(str(label).strip())
+        if match and len(match.group(1).split()) > 1:
+            names.add(match.group(1))
+    return sorted(names, key=len, reverse=True)
+
+
+def _replace_source_names(text: str, placeholder: str, source_labels: Iterable[str] = ()) -> str:
+    """Replace every source file name in ``text`` (with any quotes around it and a
+    trailing page) by ``placeholder``: the answer's own source names first, so a
+    spaced name is replaced whole, then any other file name. Runs of placeholders
+    collapse to the plural and an article before one is folded into it."""
+    names = _spaced_source_names(source_labels)
+    if names:
+        alternatives = "|".join(r"\s+".join(re.escape(part) for part in name.split()) for name in names)
+        known = re.compile(
+            r"(?<!\w)(?P<quote>[\"\u201c])?(?:" + alternatives + r")(?(quote)[\"\u201d])" + _PAGE_SUFFIX,
+            re.IGNORECASE,
+        )
+        text = known.sub(placeholder, text)
+    text = _SOURCE_REFERENCE_RE.sub(placeholder, text)
+    text = _SPEECH_DOC_RUN_RE.sub("the documents", text)
+    return _ARTICLE_BEFORE_PLACEHOLDER_RE.sub(
+        lambda m: ("The" if m.group(1)[0].isupper() else "the") + " " + m.group(2), text
+    )

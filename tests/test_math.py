@@ -119,10 +119,9 @@ class MathLaneTests(unittest.TestCase):
             "What is the variance in the 2024 budget?",
             "What is the median home price mentioned in the report?",
             "What was the average revenue for the Seattle office?",
-            # Questions about indexed material must never be answered by the calculator.
+            # Questions about indexed material that give no numbers to calculate with.
             "What is the probability of default described in the filing?",
             "What is the average of the values listed in the report?",
-            "According to the document, what percent of 80 is 30?",
             # Operator words used as ordinary English are not operators.
             "What did I take away from the meeting notes?",
             "Summarize the difference between the two reports",
@@ -317,6 +316,111 @@ class MathLaneTests(unittest.TestCase):
             "Multiple the divde by 3",
         ):
             assert suggest_math_correction(no_suggestion) is None, no_suggestion
+
+    def test_a_message_asking_for_values_to_look_up_skips_the_calculator(self):
+        from jarvisrag.answer.pipeline import _direct_answer
+        from jarvisrag.answer.turn import Turn
+
+        class _Model:
+            """Gives one verdict to the calculation check; any other prompt gets a
+            reply no other check accepts."""
+
+            def __init__(self, verdict):
+                self.verdict, self.asked = verdict, []
+
+            def chat(self, messages):
+                prompt = messages[-1].content
+                if "CALCULATE or LOOKUP" in prompt:
+                    self.asked.append(prompt)
+                    reply = self.verdict
+                else:
+                    reply = "unrelated"
+                return type("R", (), {"message": type("M", (), {"content": reply})()})()
+
+        def direct(query, verdict, prior=None):
+            model = _Model(verdict)
+            runtime = QueryRuntime(all_docs=[], llm=model, doc_retriever=None, tts=RecordingTTS())
+            return _direct_answer(Turn(user_query=query, prior=prior or {}), runtime), model
+
+        # The calculator reads years as numbers; the message asks for amounts to look up.
+        for query in (
+            "What is the percentage increase of my water bill from 2023 to 2025?",
+            "What is 10% of my 2024 bonus?",
+            "Multiple my 2024 hourly rate by 40",  # the misspelling suggestion too
+        ):
+            answered, model = direct(query, "LOOKUP")
+            assert answered is None and len(model.asked) == 1, query
+        # A message that gives its numbers is calculated, follow-ups included.
+        answered, _ = direct("What is 18% of $2,350?", " calculate\n")
+        assert answered is not None and answered[0] == "18 percent of $2,350.00 equals $423.00."
+        prior = {"calculation": {"value": "50648.75", "currency": "$"}, "response_text": "It is $50,648.75."}
+        answered, model = direct("Divide that by 4", "CALCULATE", prior)
+        assert answered is not None and answered[0] == "$50,648.75 divided by 4 equals $12,662.19."
+        assert "It is $50,648.75." in model.asked[0]
+        # No verdict (model down or off-format): the calculator answers, as before the check.
+        answered, _ = direct("What is 10% of my 2024 bonus?", "maybe")
+        assert answered is not None and answered[0] == "10 percent of 2024 equals 202.4."
+        # The check runs only when the calculator would answer.
+        _, model = direct("Who is my dentist?", "LOOKUP")
+        assert model.asked == []
+
+    def test_a_calculation_on_evidence_figures_is_computed_by_jarvis(self):
+        from jarvisrag.answer.calculations import _calculation_evidence
+
+        class _Model:
+            """Answers the calculation need check with ``need``, the figure
+            check by the text around each marked figure, and the calculation
+            step with ``plan``."""
+
+            def __init__(self, need, plan):
+                self.need, self.plan, self.planned, self.checked = need, plan, 0, []
+
+            def chat(self, messages):
+                prompt = messages[-1].content
+                if "decide whether answering a user's question needs a calculation" in prompt:
+                    reply = self.need
+                elif "marked [[like this]]" in prompt:
+                    self.checked.append(prompt)
+                    reply = "NO" if "water and sewer: $[[1,440.00]]" in prompt else "YES"
+                else:
+                    self.planned += 1
+                    reply = self.plan
+                return type("R", (), {"message": type("M", (), {"content": reply})()})()
+
+        evidence = [
+            "- bill_a.pdf, page 1: Water bill total for 2024: $1,200.00.",
+            "- bill_b.pdf, page 1: Water bill total for 2025: $1,140.00, of which sewer $300.",
+            "- bill_b.pdf, page 2: Total of water and sewer: $1,440.00.",
+        ]
+        plan = "```json\n" + "\n".join([
+            '{"what": "change in the water bill from 2024 to 2025", "operation": "percentage_change", '
+            '"figures": ["$1,200.00", "$1,140.00"]}',
+            '{"what": "sewer share of the 2025 bill", "operation": "percentage_of", "figures": ["$300", "$1,140.00"]}',
+            # Skipped: a figure the evidence never states, two numbers in one
+            # figure, an operation Jarvis does not know, and a figure whose own
+            # words name a total that also holds another charge.
+            '{"what": "not in the evidence", "operation": "difference", "figures": ["$1,500", "$1,140.00"]}',
+            '{"what": "two numbers", "operation": "difference", "figures": ["2025 $1,140.00", "$300"]}',
+            '{"what": "unknown", "operation": "modulo", "figures": ["$1,200.00", "$300"]}',
+            '{"what": "change in the water bill", "operation": "percentage_change", "figures": ["$1,200.00", "$1,440.00"]}',
+        ]) + "\n```"
+        question = "How did my water bill change from 2024 to 2025, and what share was sewer?"
+        model = _Model("CALCULATE", plan)
+        lines = _calculation_evidence(question, evidence, model)
+        # A fall is named a decrease (never a negative increase) and the
+        # two-decimal form an answer states is given.
+        assert lines == [
+            "- Calculated by Jarvis: change in the water bill from 2024 to 2025: "
+            "The percentage decrease from 1200 to 1140 equals 5 percent.",
+            "- Calculated by Jarvis: sewer share of the 2025 bill: 300 as a percentage of 1140 equals "
+            "approximately 26.315789473684 percent. Rounded to two decimal places: 26.32 percent.",
+        ], lines
+        # The figure check sees each figure marked in its own document text.
+        assert "bill_a.pdf, page 1: ...Water bill total for 2024: $[[1,200.00]]" in model.checked[0], model.checked[0]
+        # A question read as stated asks the model for no calculation.
+        model = _Model("READ", plan)
+        assert _calculation_evidence(question, evidence, model) == [] and model.planned == 0
+        assert _calculation_evidence(question, evidence, _Model("CALCULATE", "NONE")) == []
 
     def test_compound_interest_and_loans(self):
         router = MathQueryRouter()

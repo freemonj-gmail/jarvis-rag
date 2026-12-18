@@ -72,13 +72,6 @@ _OUTCOME_VERBS = {"get", "gets", "getting", "land", "landing", "lands", "roll", 
 # A die is six-faced unless stated otherwise, mirroring the two-sided coin default.
 _STANDARD_DIE_SIDES = 6
 _MULTIPLE_OBJECT_WORDS = {"pair", "both"}
-# Questions that point at indexed material belong to retrieval, never to the calculator.
-_DOCUMENT_CONTEXT_RE = re.compile(
-    r"\b(?:document|documents|report|reports|file|files|pdf|spreadsheet|manual|"
-    r"filing|invoice|contract|transcript|attachment|attached|described|mentioned|"
-    r"stated|listed|according\s+to|in\s+the\s+text)\b",
-    re.I,
-)
 # Words that may introduce a supplied dataset. Anything else between the
 # statistic and its numbers means the numbers belong to prose, not to a dataset.
 _STAT_LEAD_RE = re.compile(
@@ -800,7 +793,9 @@ class MathQueryRouter:
         prior_turn: dict[str, object] | None = None,
     ) -> CalculationResult | None:
         query = " ".join((user_query or "").strip().split())
-        if not query or _DOCUMENT_CONTEXT_RE.search(query):
+        # Whether the message gives the numbers or asks for values to look up is
+        # judged by meaning in the pipeline before this answer is used.
+        if not query:
             return None
         query = _expand_magnitudes(query)
 

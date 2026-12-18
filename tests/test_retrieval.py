@@ -423,5 +423,28 @@ class AnchorlessCoverageTests(unittest.TestCase):
         self.assertEqual(self._score(question, other), 0)
 
 
+class FileInventoryEvidenceTests(unittest.TestCase):
+    """The startup list of every file read is an inventory, not content: it
+    never becomes evidence, where its file names would show as a run of
+    placeholders."""
+
+    def test_the_file_list_is_not_evidence(self):
+        from jarvisrag.retrieval import _source_nodes_to_evidence_lines, _source_nodes_to_query_evidence_lines
+
+        inventory = TextNode(
+            text="COMPLETE FILE LIST: Bill.pdf, Notes Final.docx, Lease.pdf, Plan.xlsx",
+            metadata={"file_name": "__summary__", "is_file_list": True},
+        )
+        content = TextNode(
+            text="The water bill for May totals $120.00 and is due June 15.",
+            metadata={"file_name": "Bill.pdf", "page_number": 1},
+        )
+        lines = _source_nodes_to_evidence_lines([inventory, content])
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("- Bill.pdf, page 1:"))
+        query_lines = _source_nodes_to_query_evidence_lines("When is the water bill due?", [inventory, content])
+        self.assertFalse(any("COMPLETE FILE LIST" in line for line in query_lines))
+
+
 if __name__ == "__main__":
     unittest.main()

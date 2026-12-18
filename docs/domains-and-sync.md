@@ -26,8 +26,11 @@ How it works:
   everything the question asked for (judged by the model on meaning, however the
   answer words it), each unconsulted domain is tried on its own (most relevant
   first). A domain that answers fully wins; otherwise the first one that answers
-  at least part of the question is kept. Answers that already succeed never touch
-  a non-matching domain.
+  at least part of the question is kept. A fallback answer that gives rules, rates,
+  prices or limits as they stood before the time the question asks about (now, when
+  it names no time) — an old email about a since-changed benefit — is not adopted;
+  one short model verdict judges this from today's date and the sources' own dates.
+  Answers that already succeed never touch a non-matching domain.
 - **Merged like MCP evidence.** When a domain matches, its evidence is prepended
   as high-precedence context (after any MCP evidence, before local evidence).
   When several domains match the same question, their ranked lines alternate

@@ -199,13 +199,13 @@ Jarvis keeps lightweight conversational state across turns in a single session:
 
 ## Math & calculations
 
-Jarvis answers self-contained math **deterministically, before any retrieval or
-LLM call**. A dedicated calculator lane parses the question, computes the result
-with Python `Decimal`, and returns it directly. There is no model in this path,
-so the arithmetic is **exact and reproducible** (no hallucinated numbers) and
-costs no retrieval or generation time. Anything that is not self-contained math
-falls through to the normal RAG pipeline unchanged — not every RAG assistant
-does this, so it is worth knowing the lane exists.
+Jarvis answers self-contained math **deterministically, before any retrieval**.
+A dedicated calculator lane parses the question, computes the result with Python
+`Decimal`, and returns it directly. The model never does the arithmetic, so the
+result is **exact and reproducible** (no hallucinated numbers) and costs no
+retrieval or generation time. Anything that is not self-contained math falls
+through to the normal RAG pipeline unchanged — not every RAG assistant does
+this, so it is worth knowing the lane exists.
 
 What it handles, by category:
 
@@ -241,6 +241,27 @@ Conversational and format-aware:
   understood (`$1.5M`, `5k`) and scales read naturally (`$4 million`). The currency
   carries across follow-up turns; plain numbers stay plain.
 
-The lane is deliberately **domain-agnostic and conservative**: any question that
-mentions a document, report, or file is left to retrieval, so the calculator can
-never hijack a corpus lookup.
+The lane is deliberately **domain-agnostic and conservative**: before a
+calculated answer is used, one short model verdict (~0.05 s) checks by meaning
+that the message gives the numbers to calculate with. A message that asks for
+values to look up — "What is 10% of my 2024 bonus?", "the percentage increase of
+my water bill from 2023 to 2025" — goes to retrieval instead, so years, dates and
+counts that only name what to look up are never calculated with. The verdict
+runs only when the calculator would answer; without a model the calculator
+answers as before.
+
+**Calculations on figures in your documents.** A question such as "the
+percentage increase of my property tax from 2024 to 2026" asks for a number no
+document states. A second short verdict (~0.05 s) judges by meaning whether the
+question needs a new number combined from two or more looked-up figures. If so,
+the model names each calculation as an operation (percentage change, percentage
+of, difference, sum, average, quotient, product) with figures copied from the
+evidence, one per period or item the question names; it never computes. Jarvis
+checks that every figure appears in the evidence, and a second short verdict
+reads each figure in its own document text (marked where it appears) to confirm
+it is the amount the calculation needs — not another period, or a total that
+also holds other charges. Jarvis then builds the calculator's wording itself
+(naming a fall a decrease), computes it with the same deterministic calculator,
+and adds each result to the evidence as a "Calculated by Jarvis" line, which the
+answer may then state (that label is never printed or spoken). A question read as
+stated ("What is my escrow shortage?") asks for no calculation.

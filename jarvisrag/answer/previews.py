@@ -9,6 +9,7 @@ from llama_index.llms.ollama import Ollama
 
 from jarvisrag.config import debug_print, JARVIS_DEBUG
 from jarvisrag.retrieval import (
+    _is_file_inventory,
     _query_candidate_score,
     _query_evidence_is_supported,
     _query_focused_snippet,
@@ -46,6 +47,8 @@ def _build_topic_details_preview(user_query: str, documents: list[Document], llm
 
     ranked: list[tuple[int, Document, str]] = []
     for doc in documents:
+        if _is_file_inventory(doc):
+            continue
         search_text = _document_search_text(doc)
         if anchor_terms and not _contains_all_terms(search_text, anchor_terms):
             continue

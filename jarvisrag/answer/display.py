@@ -5,8 +5,8 @@ import re
 
 from jarvisrag.speech import (
     _INLINE_CITATION_RE,
+    _replace_source_names,
     _SOURCE_REFERENCE_RE,
-    _SPEECH_DOC_RUN_RE,
     _source_label_words,
     _strip_label_citations,
 )
@@ -35,24 +35,25 @@ def _extract_source_references(text: str) -> list[str]:
     return references
 
 
-def _strip_citations_for_display(text: str) -> str:
+def _strip_citations_for_display(text: str, source_names: list[str] | None = None) -> str:
     """Remove inline source citations from the answer BODY for display.
 
     Fully parenthetical citations like "(Resume.docx, page 3)" or "(page 12)"
     are deleted outright; bare filenames woven into sentence grammar ("listed in
     Application.pdf") are replaced with the neutral phrase "the document(s)" so
-    the prose stays grammatical. Factual content (values, dates, names) is kept
-    verbatim — only the source labels are removed, since they are listed once in
-    the dedicated References block underneath. This mirrors the TTS citation
-    suppression so the printed and spoken answers read consistently.
+    the prose stays grammatical. ``source_names`` are the answer's own source
+    files, so a name with spaces is replaced whole. Factual content (values,
+    dates, names) is kept verbatim — only the source labels are removed, since
+    they are listed once in the dedicated References block underneath. This
+    mirrors the TTS citation suppression so the printed and spoken answers read
+    consistently.
     """
     if not text:
         return text
     # 1. Drop fully parenthetical citations wholesale (incl. the parentheses).
     cleaned = _INLINE_CITATION_RE.sub("", text)
     # 2. Neutralize bare in-prose filenames (+ any trailing page) to a placeholder.
-    cleaned = _SOURCE_REFERENCE_RE.sub("the document", cleaned)
-    cleaned = _SPEECH_DOC_RUN_RE.sub("the documents", cleaned)
+    cleaned = _replace_source_names(cleaned, "the document", source_names or ())
     # 3. Recapitalize the placeholder when it begins a sentence or line.
     cleaned = re.sub(
         r"(^|[.!?]\s+|\n)\s*the (documents?)\b",
@@ -95,37 +96,53 @@ def _home_files_in_evidence(
     return [name for name in home_indexed_files if any(name in line for line in evidence_lines)]
 
 
+_REF_PAGE_RE = re.compile(r"\s*(?:\(page\s*(\d+)\)|,\s*page\s*(\d+))\s*$", re.IGNORECASE)
+
+
+def _ref_key(ref: str) -> tuple[str, str]:
+    """(file name lowercased, page) of a reference line, whichever way its page
+    is written: "x.pdf (page 2)" from the answer text, "x.pdf, page 2" from an
+    evidence label."""
+    match = _REF_PAGE_RE.search(ref)
+    if not match:
+        return ref.strip().lower(), ""
+    return ref[: match.start()].strip().lower(), match.group(1) or match.group(2)
+
+
 def _ref_basename(ref: str) -> str:
-    """Strip a trailing ' (page N)' suffix from a reference line."""
-    return re.sub(r"\s*\(page\s*\d+\)\s*$", "", ref).strip()
+    """Strip a trailing page reference ("(page N)" or ", page N") from a reference line."""
+    return _REF_PAGE_RE.sub("", ref).strip()
 
 
 def _ensure_reference_lines(
     references: list[str], ensure_references: list[str] | None
 ) -> list[str]:
-    """Guarantee each filename in `ensure_references` appears in `references`.
+    """Guarantee each source in `ensure_references` appears in `references`.
 
     `references` are extracted from the LLM prose (and may miss files the model
     cited descriptively, or capture only a fragment of a space-containing
-    filename). For each guaranteed file: if its basename is already represented,
-    leave the existing (possibly page-annotated) entry; otherwise drop any prose
-    fragment that is a trailing piece of the full name (e.g. '11.07.25 AM.png'
-    captured from 'Screenshot ... 11.07.25 AM.png') and append the full name."""
+    filename). A source already listed for the same page (or, given without a
+    page, for any page) is not listed again, however its page is written;
+    otherwise any prose fragment that is a trailing piece of the full name (e.g.
+    '11.07.25 AM.png' captured from 'Screenshot ... 11.07.25 AM.png') is dropped
+    and the source is appended as "name (page N)", the form the prose
+    references use."""
     if not ensure_references:
         return references
     merged = list(references)
-    existing_lower = {_ref_basename(r).lower() for r in merged}
-    for fname in ensure_references:
-        fl = fname.lower()
-        if fl in existing_lower:
+    keys = {_ref_key(r) for r in merged}
+    for ref in ensure_references:
+        name, page = _ref_key(ref)
+        if (name, page) in keys or (not page and any(key[0] == name for key in keys)):
             continue
-        if " " in fname:
+        display_name = _ref_basename(ref)
+        if " " in display_name:
             merged = [
                 r for r in merged
-                if not (_ref_basename(r).lower() != fl and fl.endswith(_ref_basename(r).lower()))
+                if not (_ref_key(r)[0] != name and name.endswith(_ref_key(r)[0]))
             ]
-        merged.append(fname)
-        existing_lower.add(fl)
+        merged.append(f"{display_name} (page {page})" if page else display_name)
+        keys.add((name, page))
     return merged
 
 
@@ -156,7 +173,7 @@ def _format_response_for_display(
             ref for ref in references if _ref_basename(ref).lower() not in drop_references
         ]
     references = _ensure_reference_lines(references, ensure_references)
-    display_body = _strip_citations_for_display(body) if body else ""
+    display_body = _strip_citations_for_display(body, ensure_references) if body else ""
     if drop_references and display_body:
         # The References list these sources by subject/sender/date, so a
         # citation the model wrote with their opaque label ("(49d4...)" for a

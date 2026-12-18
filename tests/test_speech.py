@@ -86,7 +86,54 @@ class SpeechContextTests(unittest.TestCase):
         self.assertEqual(_strip_citations_for_display(tag), tag)
         self.assertEqual(_extract_source_references("See report [final].pdf."), ["[final].pdf"])
 
-    def test_a_bracketed_citation_ending_a_clause_is_not_spoken(self):
+    def test_a_source_name_with_spaces_or_quotes_is_replaced_whole(self):
+        from jarvisrag.answer.display import _format_response_for_display
+        from jarvisrag.speech import _spoken_response_text
+
+        labels = ["Pay your bill _ Acme Bank.pdf, page 2", "Tax_Bill_2025.pdf", "Notes Final.docx"]
+        names = ["Pay your bill _ Acme Bank.pdf", "Tax_Bill_2025.pdf", "Notes Final.docx"]
+        for answer, expected in {
+            # Ordinary words in a spaced name are part of the name, not prose.
+            "The balance appears in Pay your bill _ Acme Bank.pdf, page 2 for May.":
+                "The balance appears in the document for May.",
+            # A quoted name goes with its quotes, and the article before it stays single.
+            'The "Tax_Bill_2025.pdf" lists a total.': "The document lists a total.",
+            'Both \u201cNotes Final.docx\u201d and Tax_Bill_2025.pdf agree.': "Both the documents agree.",
+            # "that" is a conjunction here, not an article to fold.
+            "It shows that Tax_Bill_2025.pdf, page 1 lists it.": "It shows that the document lists it.",
+        }.items():
+            printed = _format_response_for_display(answer, None, names)
+            self.assertEqual(printed.split("\n\nReferences:")[0], expected, answer)
+            self.assertNotIn('"', printed.split("References:")[1], answer)
+            self.assertEqual(_spoken_response_text(answer, labels), expected, answer)
+
+    def test_the_calculated_by_jarvis_tag_is_neither_spoken_nor_printed(self):
+        from jarvisrag.answer.display import _format_response_for_display
+        from jarvisrag.speech import _spoken_response_text
+
+        answer = (
+            "The increase from 2024 to 2025 is approximately 7.25 percent (Calculated by Jarvis), "
+            "based on Tax_Bill_2025.pdf. The share is 32.65% [calculated by Jarvis]."
+        )
+        expected = "The increase from 2024 to 2025 is approximately 7.25 percent, based on the document. The share is 32.65%."
+        self.assertEqual(_spoken_response_text(answer, ["Tax_Bill_2025.pdf"]), expected)
+        printed = _format_response_for_display(answer, None, ["Tax_Bill_2025.pdf"])
+        self.assertEqual(printed.split("\n\nReferences:")[0], expected)
+        self.assertNotIn("Calculated by Jarvis", printed)
+
+    def test_a_source_page_is_listed_once_in_the_references(self):
+        from jarvisrag.answer.display import _ensure_reference_lines
+
+        # The prose writes "(page 2)", an evidence label ", page 2": one source page.
+        self.assertEqual(
+            _ensure_reference_lines(["Bill.pdf (page 2)"], ["Bill.pdf, page 2", "Bill.pdf", "Notes Final.docx, page 1"]),
+            ["Bill.pdf (page 2)", "Notes Final.docx (page 1)"],
+        )
+        # Another page of the same file is still listed.
+        self.assertEqual(
+            _ensure_reference_lines(["Bill.pdf (page 2)"], ["Bill.pdf, page 3"]),
+            ["Bill.pdf (page 2)", "Bill.pdf (page 3)"],
+        )
         from jarvisrag.speech import _spoken_response_text
 
         answer = (

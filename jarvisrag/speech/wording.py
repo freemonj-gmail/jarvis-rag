@@ -222,7 +222,7 @@ _STATE_IN_ADDRESS_RE = re.compile(
 
 # A ZIP is read digit-by-digit when it follows a state, whether written as the
 # 2-letter code ("WA 98052") or the full name that _STATE_IN_ADDRESS_RE expands
-# the code into before step 5 runs ("Maryland 20878"). One pattern, reused by
+# the code into before step 5 runs ("Maryland 21000"). One pattern, reused by
 # step 5's _state_zip_repl alongside _US_STATE_ABBR / _spell_digits.
 _STATE_NAME_SET = frozenset(_STATE_NAMES.values())
 
@@ -310,7 +310,7 @@ def _normalize_for_speech(text: str, roman_numerals: bool = True) -> str:
     #    address signal so ordinary 5-digit numbers (years, counts, IDs) are
     #    left alone: (a) ZIP+4 form "12345-6789", or (b) a 5-digit number
     #    immediately following a US state, as the 2-letter code ("WA 98052") or
-    #    the full name step 2b expanded it into ("Maryland 20878").
+    #    the full name step 2b expanded it into ("Maryland 21000").
     def _zip4_repl(match: "re.Match[str]") -> str:
         return f"{_spell_digits(match.group(1))} {_spell_digits(match.group(2))}"
 

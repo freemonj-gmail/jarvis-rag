@@ -6,6 +6,7 @@ previous exchange. Each is a one-word model verdict with a rule-based fallback.
 """
 
 import weakref
+from datetime import date
 from typing import Any
 
 from llama_index.core.base.llms.types import ChatMessage, MessageRole
@@ -229,9 +230,10 @@ _FOLLOW_UP_PROMPT = (
     "You decide whether a user's new message continues the previous exchange or starts a new question.\n"
     "CONTINUES - the new message depends on the previous exchange to be understood: a word or phrase in it "
     "refers back to something named only in the previous question or answer, or it asks to repeat, refine, "
-    "correct, extend, or vary that question.\n"
-    "NEW - the new message can be understood on its own: anything it refers to is named within the new "
-    "message itself, or it asks about a different subject.\n"
+    "correct or extend that question, or it changes one detail of it and leaves the rest to the previous "
+    "question (\"And for 2025?\", \"What about married couples?\").\n"
+    "NEW - the new message can be understood on its own: it names everything it asks about, even when it is "
+    "worded like the previous question or concerns a related subject; or it asks about a different subject.\n"
     "Reply with exactly one word: CONTINUES or NEW.\n\n"
     "Previous question: {previous_question}\n"
     "Previous answer: {previous_answer}\n\n"
@@ -249,6 +251,11 @@ def _turn_continues_previous(user_query: str, last_turn: dict[str, object], llm_
     Measured on 52 labelled pairs across 8 subjects: the model 52/52, the
     wording rules 36/52, at ~0.07 s per verdict; and 14/14 on replies to a
     clarifying question, including a user who moved on to a new question.
+    A complete question worded like the previous one ("the percentage increase
+    of my property tax ..." after "... of my escrow shortage ...") is new: with
+    "vary that question" in the definition it was judged a continuation, and
+    the merged question drew the earlier subject's documents and figures. With
+    the narrower wording, 61 pairs x 3 runs: 183/183.
     Structural cases are settled
     without the model; the wording rules are the fallback when the model is
     unavailable or replies off-format."""
@@ -275,3 +282,174 @@ def _turn_continues_previous(user_query: str, last_turn: dict[str, object], llm_
     if verdict:
         debug_print(f"[debug] Unrecognized follow-up verdict: {verdict[:60]}; using wording rules.")
     return _looks_like_follow_up(user_query, last_turn)
+
+
+_CALCULATION_PROMPT = (
+    "You decide whether a user's message asks for a calculation on numbers it gives, or asks for information "
+    "that has to be found.\n"
+    "CALCULATE - the message itself gives every number the calculation needs (or uses the previous result "
+    "shown below), or it asks about a standard object such as a fair coin or die; the answer follows from "
+    "arithmetic, percentages, statistics or probability on those numbers alone.\n"
+    "LOOKUP - the answer needs an amount, value, record or fact the message does not give, which has to be "
+    "found in the user's documents, emails or accounts, or in general knowledge. Years, dates, counts or names "
+    "in the message that only say which thing to look up are not numbers to calculate with.\n"
+    "Reply with exactly one word: CALCULATE or LOOKUP.\n\n"
+    "Previous result: {previous}\n\n"
+    "Message: {message}\n\n"
+    "Verdict:"
+)
+
+
+def _message_calculates_given_numbers(user_query: str, last_turn: dict[str, object] | None, llm_client: Any) -> bool:
+    """Whether a message the calculator can read asks it to compute with the
+    numbers the message gives, judged by meaning. The calculator reads any
+    message with numbers and an operation word, so "What is 10% of my 2024
+    bonus?" or "the percentage increase of my water bill from 2023 to 2025"
+    came back as arithmetic on the years; a list of document words ("report",
+    "invoice", ...) caught 2 of 14 such questions on unrelated subjects. Runs
+    only when the calculator would answer. Without a verdict the calculator
+    answers, as it did before the check existed."""
+    if llm_client is None:
+        return True
+    metadata = (last_turn or {}).get("calculation")
+    previous = str((last_turn or {}).get("response_text") or "").strip() if isinstance(metadata, dict) else ""
+    prompt = _CALCULATION_PROMPT.format(previous=previous or "none", message=" ".join(user_query.split()))
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Calculation check failed ({type(exc).__name__}); using the calculator.")
+        return True
+    if verdict.startswith("LOOKUP"):
+        return False
+    if not verdict.startswith("CALCULATE"):
+        debug_print(f"[debug] Unrecognized calculation verdict: {verdict[:60]}; using the calculator.")
+    return True
+
+
+_NEEDS_CALCULATION_PROMPT = (
+    "You decide whether answering a user's question needs a calculation on figures that have to be looked up.\n"
+    "CALCULATE - answering needs a new number made by combining two or more figures: a percentage or "
+    "percentage change between them, an increase or decrease from one to another, a total of several, a "
+    "difference, an average, a ratio or a share; and those figures are not all given in the question.\n"
+    "READ - the question asks for something read as it is stated: one value or amount, a date, a name, a fact, "
+    "a rule, an explanation or a list, even if a document worked that value out itself.\n"
+    "If the question contains earlier turns followed by a latest message, judge the latest message.\n"
+    "Reply with exactly one word: CALCULATE or READ.\n\n"
+    "Question: {question}\n\n"
+    "Verdict:"
+)
+
+
+def _question_needs_calculation(user_query: str, llm_client: Any) -> bool:
+    """Whether the question asks for a number worked out from figures it must
+    look up ("the percentage increase of my property tax from 2024 to 2026"),
+    judged by meaning on the question alone. Such a number appears in no
+    document, so the answer can only state it once Jarvis has calculated it.
+    Without a verdict nothing is calculated, as before the check existed."""
+    if llm_client is None or not (user_query or "").strip():
+        return False
+    prompt = _NEEDS_CALCULATION_PROMPT.format(question=_question_for_judging(user_query))
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Calculation need check failed ({type(exc).__name__}); calculating nothing.")
+        return False
+    if verdict.startswith("CALCULATE"):
+        return True
+    if not verdict.startswith("READ"):
+        debug_print(f"[debug] Unrecognized calculation need verdict: {verdict[:60]}; calculating nothing.")
+    return False
+
+
+_ANSWER_PERIOD_PROMPT = (
+    "Today is {today}. A user asked a question, and an answer was written from the sources listed with it.\n"
+    "OUTDATED - the question asks for a rule, rate, price, limit or benefit amount that is revised over time, and "
+    "the answer gives it as it stood at an earlier time than the one the question asks about (now, when the "
+    "question names no time), so it may no longer apply.\n"
+    "CURRENT - anything else: facts for the time the question asks about, facts that do not change, and records "
+    "such as names, numbers, identifiers, events, orders, returns and terms fixed when something was bought, "
+    "signed or done, however old their sources are.\n"
+    "If the question contains earlier turns followed by a latest message, judge the latest message.\n"
+    "Reply with exactly one word: OUTDATED or CURRENT.\n\n"
+    "Question: {question}\n\n"
+    "Sources:\n{sources}\n\n"
+    "Answer: {answer}\n\n"
+    "Verdict:"
+)
+
+
+_PERIOD_MAX_SOURCES = 8
+
+
+_PERIOD_ANSWER_CHARS = 2000
+
+
+def _answer_is_outdated(user_query: str, response_text: str, sources: list[str], llm_client: Any) -> bool:
+    """Whether an answer gives rules or figures from an earlier time than the
+    question asks about (a question naming no time asks about now), judged by
+    meaning with today's date and the sources' own labels and dates. Without a
+    verdict the answer is kept, as before the check existed."""
+    if llm_client is None or not (response_text or "").strip():
+        return False
+    listed = "\n".join(f"- {' '.join(str(source).split())}" for source in (sources or [])[:_PERIOD_MAX_SOURCES])
+    prompt = _ANSWER_PERIOD_PROMPT.format(
+        today=date.today().strftime("%B %d, %Y"),
+        question=_question_for_judging(user_query),
+        sources=listed or "- (not listed)",
+        answer=" ".join(response_text.split())[:_PERIOD_ANSWER_CHARS],
+    )
+    verdict = ""
+    try:
+        with Spinner("Checking the answer's period"):
+            response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+            verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Answer period check failed ({type(exc).__name__}); keeping the answer.")
+        return False
+    if verdict.startswith("OUTDATED"):
+        return True
+    if not verdict.startswith("CURRENT"):
+        debug_print(f"[debug] Unrecognized answer period verdict: {verdict[:60]}; keeping the answer.")
+    return False
+
+
+_FIGURES_FIT_PROMPT = (
+    "A calculation is about to be made from figures copied out of documents. Each figure is shown in the document "
+    "text around it, marked [[like this]].\n"
+    "Read the words that name each marked figure.\n"
+    "NO - a marked figure's own words name a different item or period than the calculation, or name a total that "
+    "also covers something the calculation does not mention.\n"
+    "YES - otherwise.\n"
+    "Reply with exactly one word: YES or NO.\n\n"
+    "Calculation: {what}\n\n"
+    "Figures:\n{figures}\n\n"
+    "Verdict:"
+)
+
+
+def _figures_fit_calculation(what: str, figures: list[tuple[str, list[str]]], llm_client: Any) -> bool:
+    """Whether each figure is the amount a calculation needs, judged by meaning
+    from the document text around it: comparing a tax with a total that also
+    holds insurance, or one year's figure with another's, gives an exact but
+    wrong result. ``figures`` pairs each figure with its surrounding text.
+    Without a verdict the calculation is kept, as before the check existed."""
+    if llm_client is None or not figures:
+        return True
+    listed = "\n".join(
+        f"{i}. {figure}: " + " | ".join(f'"{context}"' for context in contexts)
+        for i, (figure, contexts) in enumerate(figures, 1)
+    )
+    prompt = _FIGURES_FIT_PROMPT.format(what=" ".join(what.split()), figures=listed)
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Figure check failed ({type(exc).__name__}); keeping the calculation.")
+        return True
+    if verdict.startswith("NO"):
+        return False
+    if not verdict.startswith("YES"):
+        debug_print(f"[debug] Unrecognized figure check verdict: {verdict[:60]}; keeping the calculation.")
+    return True

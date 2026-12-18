@@ -188,3 +188,29 @@ def _distill_task(user_query: str) -> str:
         "phrasing is indirect.\n\n"
         f"Question: {user_query}\n"
     )
+
+
+def _calculation_task() -> str:
+    """What the model is asked when the answer needs a calculation (the evidence
+    leads the prompt): to write each calculation with figures copied from the
+    evidence, never to do the arithmetic. Each calculation names an operation and
+    its figures; Jarvis writes the calculator's wording from them."""
+    return (
+        "Task: Answering the question needs a calculation. Do not calculate anything yourself and do not answer "
+        "the question. Write each calculation the answer needs as one JSON object per line:\n"
+        '{"what": "<what the result is>", "operation": "<operation>", "figures": ["<figure>", "<figure>"]}\n'
+        "where <operation> is one of:\n"
+        "percentage_change: the percentage change from the first figure to the second\n"
+        "percentage_of: the first figure as a percentage of the second\n"
+        "difference: the first figure minus the second\n"
+        "sum: the total of all the figures\n"
+        "average: the average of all the figures\n"
+        "quotient: the first figure divided by the second\n"
+        "product: the first figure times the second\n"
+        "Write every calculation the question asks for, for every period, item or comparison it names; do not "
+        "stop at the first one. "
+        "Each figure is one number copied exactly as the evidence writes it. Use only figures the evidence states "
+        "for exactly what the question asks about: the same item, account, period and kind of amount. If the "
+        "evidence does not state a figure a calculation needs, leave that calculation out. If no calculation can "
+        "be written, reply NONE.\n"
+    )

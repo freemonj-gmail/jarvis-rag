@@ -127,6 +127,7 @@ def _spoken_response_text(response_text: str, source_labels: Iterable[str] = ())
     if not response_text:
         return ""
     text = _speech_text_for_response(response_text)
+    source_labels = list(source_labels or ())
     label_words = _source_label_words(source_labels)
 
     citation_prefixes = (
@@ -183,4 +184,4 @@ def _spoken_response_text(response_text: str, source_labels: Iterable[str] = ())
             collapsed.append(ln)
     # Neutralize any bare in-prose filenames the model wove into sentences so
     # the speech engine never reads filenames/extensions aloud.
-    return _strip_source_filenames_for_speech("\n".join(collapsed).strip())
+    return _strip_source_filenames_for_speech("\n".join(collapsed).strip(), source_labels)

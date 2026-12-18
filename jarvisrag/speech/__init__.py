@@ -23,6 +23,8 @@ import ...`` keeps working.
 from jarvisrag.speech.citations import (  # noqa: F401
     _CITATION_FILE_EXT,
     _INLINE_CITATION_RE,
+    CALCULATED_LABEL,
+    _replace_source_names,
     _source_label_words,
     _SOURCE_REFERENCE_RE,
     _SPEECH_DOC_RUN_RE,

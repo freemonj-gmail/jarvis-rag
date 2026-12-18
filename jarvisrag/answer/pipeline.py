@@ -33,6 +33,7 @@ from jarvisrag.answer.verdicts import (
     _answer_completeness,
     _evidence_concerns_question,
     _is_non_answer,
+    _message_calculates_given_numbers,
     _turn_continues_previous,
     ANSWER_COMPLETE,
     ANSWER_UNANSWERED,
@@ -160,6 +161,13 @@ def _direct_answer(turn: Turn, runtime: QueryRuntime) -> tuple[str, dict[str, ob
     user_query, last_turn = turn.user_query, turn.prior
 
     calculation = solve_math_query(user_query, last_turn)
+    misspelling = None if calculation is not None else suggest_math_correction(user_query, last_turn)
+    if (calculation is not None or misspelling is not None) and not _message_calculates_given_numbers(
+        user_query, last_turn, getattr(runtime, "llm", None)
+    ):
+        debug_print("[debug] Calculator not used: the message asks for values to look up.")
+        calculation = misspelling = None
+
     if calculation is not None:
         turn.response_text = calculation.response_text
         debug_print(
@@ -168,7 +176,6 @@ def _direct_answer(turn: Turn, runtime: QueryRuntime) -> tuple[str, dict[str, ob
         )
         return turn.response_text, turn.record(evidence_lines=[], calculation=calculation.metadata())
 
-    misspelling = suggest_math_correction(user_query, last_turn)
     if misspelling is not None:
         word, suggestion, corrected = misspelling
         turn.response_text = (

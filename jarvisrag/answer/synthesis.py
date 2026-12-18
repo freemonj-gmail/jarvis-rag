@@ -15,6 +15,7 @@ from llama_index.llms.ollama import Ollama
 from jarvisrag.config import debug_print
 from jarvisrag.iotools import Spinner
 from jarvisrag.text.query import _query_requests_reasoning
+from jarvisrag.answer.calculations import _calculation_evidence
 from jarvisrag.answer.generation import _ANSWER_MAX_TOKENS, _hit_output_cap, _llm_output_budget
 from jarvisrag.answer.grounding import _review_answer_against_evidence, _unsupported_answer_values
 from jarvisrag.answer.prompts import _evidence_prompt, _synthesis_task
@@ -60,6 +61,10 @@ def _answer_with_review_loop(
     prior_answer: str = "",
 ) -> tuple[str, bool, str]:
     max_attempts = max(1, int(os.environ.get("JARVIS_ANSWER_REVIEW_ATTEMPTS", "3")))
+    # A number the question asks for that no document states (a percentage
+    # change, a total) is calculated from figures copied out of the evidence
+    # and joins it, so the answer can state it and the figure check accepts it.
+    evidence_lines = [*evidence_lines, *_calculation_evidence(user_query, evidence_lines, llm_client)]
     # Wall-clock budget for STARTING another refine attempt (attempt 1 is never
     # skipped). Overridable because the right value tracks machine speed: the
     # same 3 attempts cost minutes on one box and seconds on another.

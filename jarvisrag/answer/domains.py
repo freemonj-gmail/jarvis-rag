@@ -20,7 +20,7 @@ from jarvisrag.retrieval import (
 from jarvisrag.text.query import _query_anchor_terms, _query_requests_values, _query_terms
 from jarvisrag.text.textproc import is_low_information_text
 from jarvisrag.answer.runtime import Domain
-from jarvisrag.answer.verdicts import _answer_completeness, ANSWER_COMPLETE, ANSWER_UNANSWERED
+from jarvisrag.answer.verdicts import _answer_completeness, _answer_is_outdated, ANSWER_COMPLETE, ANSWER_UNANSWERED
 from jarvisrag.answer.synthesis import _answer_with_review_loop
 from jarvisrag.answer.evidence import _budget_combined_evidence, _evidence_budget
 
@@ -390,6 +390,12 @@ def _cascade_domain_answer(
         )
         text, passed, reason = _answer_with_review_loop(query, combined, llm)
         completeness = _answer_completeness(query, text, llm) if passed else ANSWER_UNANSWERED
+        if completeness != ANSWER_UNANSWERED and _answer_is_outdated(query, text, casc_refs, llm):
+            # A source consulted only because the first answer fell short can hold
+            # rules or figures from an earlier time (an old email about a since
+            # changed benefit); presented as the answer, they would read as current.
+            debug_print(f"[debug] Domain cascade: '{domain.name}' answered for an earlier period; not adopted.")
+            continue
         if completeness != ANSWER_UNANSWERED:
             result = {
                 "response_text": text,
