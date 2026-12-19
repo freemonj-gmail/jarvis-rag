@@ -102,15 +102,15 @@ file types and features you need. On macOS use `brew`; on Debian/Ubuntu use
 | Tool | Powers | Required? | macOS (`brew`) | Debian/Ubuntu (`apt`) |
 | --- | --- | --- | --- | --- |
 | **Tesseract** | `pytesseract` OCR (cross-platform OCR fallback; primary OCR off macOS) | Needed for OCR off macOS | `brew install tesseract` | `apt install tesseract-ocr` |
-| **Poppler** | `pdf2image` — rasterizes PDF pages before OCR | Needed to OCR scanned PDFs | `brew install poppler` | `apt install poppler-utils` |
 | **Java (JRE 8+)** | `tabula-py` — extracts tables from PDFs | Needed for PDF table extraction | `brew install openjdk` | `apt install default-jre` |
 | **libmagic** | `unstructured` — file-type detection | Recommended for robust extraction | `brew install libmagic` | `apt install libmagic1` |
 | **Pandoc** | `pypandoc` — legacy document/RTF conversion | Needed for some `.rtf` / legacy docs | `brew install pandoc` | `apt install pandoc` |
 | **espeak-ng** | Kokoro TTS phoneme fallback | Optional (only if TTS phonemization needs it) | `brew install espeak-ng` | `apt install espeak-ng` |
 
-> The macOS Apple Vision OCR path needs none of Tesseract/Poppler; those are the
-> cross-platform fallback. Install them if you run off macOS or set
-> `JARVIS_ENABLE_APPLE_OCR=0`.
+> The macOS Apple Vision OCR path does not need Tesseract; it is the
+> cross-platform fallback. Install it if you run off macOS or set
+> `JARVIS_ENABLE_APPLE_OCR=0`. Poppler is not needed: PDF pages are rendered for
+> OCR with PyMuPDF, which is installed with the Python dependencies.
 
 ### 6. Install the Python dependencies
 
