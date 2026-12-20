@@ -92,6 +92,28 @@ class DomainCollectionTests(unittest.TestCase):
             self.assertEqual(build.call_args.kwargs["collection_name"],
                              bootstrap._domain_collection_name("reference", persist))
 
+    def test_a_fallback_only_set_is_built_but_never_routed_to(self):
+        from jarvisrag.answer import bootstrap
+        from jarvisrag.answer.domains import _domains_for_turn
+
+        with tempfile.TemporaryDirectory() as corpus, tempfile.TemporaryDirectory() as persist:
+            recipe = os.path.join(persist, "sources.json")
+            with open(recipe, "w", encoding="utf-8") as handle:
+                json.dump({"sets": [
+                    {"name": "guide", "corpus_dir": corpus, "fallback_only": True, "match_any": ["credit"]},
+                    {"name": "no_terms", "corpus_dir": corpus},
+                ]}, handle)
+            sets = docsync_sources.load_document_sources(recipe)
+            with patch.object(bootstrap, "PERSIST_DIR", persist), \
+                    patch.object(bootstrap, "load_document_sources", return_value=sets), \
+                    patch.object(bootstrap, "_load_corpus_documents", return_value=[Document(text="Synthetic guide content.")]), \
+                    patch.object(bootstrap, "_build_index", return_value=(Mock(), Mock(), "query", "milvus")), \
+                    patch.object(bootstrap, "build_hybrid_retriever", return_value=Mock()):
+                domains = bootstrap._build_domains(Mock(), Mock())
+        self.assertEqual([(d.name, d.match_any) for d in domains], [("guide", [])])
+        # Its own terms do not route to it; only the cascade (every unconsulted domain) reaches it.
+        self.assertEqual(_domains_for_turn("Who qualifies for the credit?", domains), ([], []))
+
 
 class MailStartupTests(unittest.TestCase):
     def test_unbuilt_mail_index_never_starts_a_long_build_on_launch(self):
@@ -670,6 +692,37 @@ class RemoteRefreshTests(unittest.TestCase):
             first, second = [line for line in out.getvalue().splitlines() if "last refreshed" in line]
         self.assertIn("no earlier refresh recorded", first)
         self.assertRegex(second, r"last refreshed: \w{3} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M \S+ \(2 changed\)")
+
+    def test_a_private_local_recipe_adds_to_the_committed_one(self):
+        with tempfile.TemporaryDirectory(prefix="jarvis_recipe_") as folder:
+            committed = os.path.join(folder, "document_sources.json")
+            with open(committed, "w", encoding="utf-8") as handle:
+                json.dump({"sets": [
+                    {"name": "reference", "corpus_dir": "ref", "match_any": ["guide"],
+                     "documents": [{"name": "public.pdf", "url": "https://example.com/public.pdf"}]},
+                    {"name": "no_folder", "documents": []},
+                ]}, handle)
+            with open(os.path.join(folder, "document_sources.local.json"), "w", encoding="utf-8") as handle:
+                json.dump({"sets": [
+                    # Extends the committed set: new document and term only, no duplicates.
+                    {"name": "reference", "match_any": ["guide", "state plan"], "documents": [
+                        {"name": "public.pdf", "url": "https://example.com/public.pdf"},
+                        {"name": "private.pdf", "url": "https://example.com/private.pdf"}]},
+                    {"name": "extra", "corpus_dir": "extra", "documents": []},
+                    {"name": "unknown_without_folder", "documents": []},
+                ]}, handle)
+            with patch.object(docsync_sources, "_DEFAULT_CONFIG", committed), \
+                    patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("JARVIS_DOCUMENT_SOURCES", None)
+                merged = {s.name: s for s in docsync_sources.load_document_sources()}
+                self.assertEqual(sorted(merged), ["extra", "reference"])
+                self.assertEqual([d.name for d in merged["reference"].documents], ["public.pdf", "private.pdf"])
+                self.assertEqual(merged["reference"].match_any, ["guide", "state plan"])
+                # An explicit recipe (as the evaluations pass) is read alone.
+                alone = docsync_sources.load_document_sources(committed)
+                self.assertEqual([(s.name, len(s.documents)) for s in alone], [("reference", 1)])
+                with patch.dict(os.environ, {"JARVIS_DOCUMENT_SOURCES": committed}):
+                    self.assertEqual(len(docsync_sources.load_document_sources()[0].documents), 1)
 
 
 class MailExclusionTests(unittest.TestCase):

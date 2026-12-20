@@ -49,6 +49,26 @@
       ]
     },
     {
+      "name": "taxguide",
+      "corpus_dir": "jarvis_storage/taxguide_corpus",
+      "_note": "IRS Publication 17 (Your Federal Income Tax), carried for the rules the Revenue Procedures in fedbenefits leave out -- who qualifies for a credit, dependents, filing status -- so those questions are answerable when the taxmcp.io connector is unavailable. The IRS replaces it each year at the same URL. FALLBACK ONLY (no routing terms): it covers nearly every income-tax topic, so routing to it on tax terms added its full eligibility detail to every tax answer (measured: a heads-of-household follow-up grew from about 450 to 1,800 characters and 12 to 35 seconds). It is consulted only by the domain cascade, when the answer from the other sources falls short.",
+      "label": "Federal income tax guide (IRS Pub 17)",
+      "fallback_only": true,
+      "documents": [
+        { "name": "IRS_Pub_17_Your_Federal_Income_Tax.pdf", "url": "https://www.irs.gov/pub/irs-pdf/p17.pdf" }
+      ]
+    },
+    {
+      "name": "education",
+      "corpus_dir": "jarvis_storage/education_corpus",
+      "_note": "Education savings and education tax benefits: 529 plans, Coverdell accounts, education credits, student loan interest. IRS Publication 970 is replaced each year at the same URL. A state 529 plan description reveals where its user lives, so it belongs in the private document_sources.local.json (git-ignored), which adds its documents and routing terms to this set. Routing terms are multi-word or specific because matching is a plain word-start test: a bare \"529\" would also match an amount such as $1,529.",
+      "label": "Education savings (529 plans, IRS Pub 970)",
+      "match_any": ["529 plan", "529 account", "college savings", "college investment plan", "education savings", "coverdell", "qualified tuition", "qualified education expense", "tuition", "american opportunity credit", "lifetime learning credit", "student loan interest"],
+      "documents": [
+        { "name": "IRS_Pub_970_Tax_Benefits_For_Education.pdf", "url": "https://www.irs.gov/pub/irs-pdf/p970.pdf" }
+      ]
+    },
+    {
       "name": "mail",
       "type": "mail",
       "_note": "Local Apple Mail corpus with its own collection jarvis_domain_mail. Domain retrieval is selected by match_any and conversation routing; separate storage does not yet enforce mail-only answers or block MCP dispatch. refresh_mail_set copies changed individual .emlx files before parsing, never opens Mail's Envelope Index, preserves identical staged bytes and timestamps, and aborts incomplete scans without pruning. De-duplication is always on by RFC Message-ID, with path identity when absent. Full Disk Access is required only for refresh. Legacy whole-second sync state requires one-time copy-and-hash verification. The domain self-activates once corpus_dir exists; full-build retention, routing, and answer accuracy still require validation.",

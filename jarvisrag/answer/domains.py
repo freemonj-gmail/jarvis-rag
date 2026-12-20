@@ -20,7 +20,13 @@ from jarvisrag.retrieval import (
 from jarvisrag.text.query import _query_anchor_terms, _query_requests_values, _query_terms
 from jarvisrag.text.textproc import is_low_information_text
 from jarvisrag.answer.runtime import Domain
-from jarvisrag.answer.verdicts import _answer_completeness, _answer_is_outdated, ANSWER_COMPLETE, ANSWER_UNANSWERED
+from jarvisrag.answer.verdicts import (
+    _answer_completeness,
+    _answer_is_outdated,
+    _answer_period_year,
+    ANSWER_COMPLETE,
+    ANSWER_UNANSWERED,
+)
 from jarvisrag.answer.synthesis import _answer_with_review_loop
 from jarvisrag.answer.evidence import _budget_combined_evidence, _evidence_budget
 
@@ -365,9 +371,18 @@ def _cascade_domain_answer(
     the first answer that supplies at least part of what was asked is kept, and
     an answer that supplies none of it is never adopted, however it is worded.
 
+    An answer judged outdated (it gives rules or figures as they stood earlier
+    than the question asks about) is kept only as a LAST RESORT, marked
+    ``dated`` with the ``year`` its passages state (None when they state none):
+    returned when no current answer supplies anything. Of several, the NEWEST
+    wins (a complete one breaks a tie), not the most relevant: last year's
+    edition of a yearly publication is far closer to today's rules than an old
+    email about a rule that has since lapsed. The caller decides how a dated
+    answer may be used, always with a notice of its year.
+
     Returns a dict (response_text, review_reason, evidence_lines, refs,
-    superseded, domain_names, completeness) on a supported answer that supplies
-    at least part of what was asked; otherwise None.
+    superseded, domain_names, completeness, dated, year) on a supported answer
+    that supplies at least part of what was asked; otherwise None.
     """
     if not unconsulted_domains:
         return None
@@ -377,6 +392,7 @@ def _cascade_domain_answer(
         reverse=True,
     )
     first_partial = None
+    best_dated = None
     for domain in ordered:
         casc_evidence, casc_refs, casc_superseded = _retrieve_domain_evidence(query, [domain])
         if not casc_evidence:
@@ -390,27 +406,38 @@ def _cascade_domain_answer(
         )
         text, passed, reason = _answer_with_review_loop(query, combined, llm)
         completeness = _answer_completeness(query, text, llm) if passed else ANSWER_UNANSWERED
-        if completeness != ANSWER_UNANSWERED and _answer_is_outdated(query, text, casc_refs, llm):
+        if completeness == ANSWER_UNANSWERED:
+            debug_print(f"[debug] Domain cascade: '{domain.name}' did not answer; trying next.")
+            continue
+        result = {
+            "response_text": text,
+            "review_reason": reason,
+            "evidence_lines": combined,
+            "refs": casc_refs,
+            "superseded": casc_superseded,
+            "domain_names": [domain.name],
+            "completeness": completeness,
+            "dated": False,
+            "year": None,
+        }
+        if _answer_is_outdated(query, text, casc_refs, llm):
             # A source consulted only because the first answer fell short can hold
             # rules or figures from an earlier time (an old email about a since
             # changed benefit); presented as the answer, they would read as current.
-            debug_print(f"[debug] Domain cascade: '{domain.name}' answered for an earlier period; not adopted.")
+            year = _answer_period_year(text, casc_evidence, llm)
+            debug_print(f"[debug] Domain cascade: '{domain.name}' answered for an earlier period ({year}); kept as a last resort.")
+            dated = {**result, "dated": True, "year": year}
+            if best_dated is None or _dated_rank(dated) > _dated_rank(best_dated):
+                best_dated = dated
             continue
-        if completeness != ANSWER_UNANSWERED:
-            result = {
-                "response_text": text,
-                "review_reason": reason,
-                "evidence_lines": combined,
-                "refs": casc_refs,
-                "superseded": casc_superseded,
-                "domain_names": [domain.name],
-                "completeness": completeness,
-            }
-            if completeness == ANSWER_COMPLETE:
-                return result
-            if first_partial is None:
-                first_partial = result
-            debug_print(f"[debug] Domain cascade: '{domain.name}' answered in part; trying next.")
-            continue
-        debug_print(f"[debug] Domain cascade: '{domain.name}' did not answer; trying next.")
-    return first_partial
+        if completeness == ANSWER_COMPLETE:
+            return result
+        if first_partial is None:
+            first_partial = result
+        debug_print(f"[debug] Domain cascade: '{domain.name}' answered in part; trying next.")
+    return first_partial or best_dated
+
+
+def _dated_rank(candidate: dict) -> tuple[int, bool]:
+    """Newest year first (no stated year ranks last), then a complete answer."""
+    return (candidate["year"] or 0, candidate["completeness"] == ANSWER_COMPLETE)

@@ -36,6 +36,7 @@ from jarvisrag.answer.verdicts import (
     _message_calculates_given_numbers,
     _turn_continues_previous,
     ANSWER_COMPLETE,
+    ANSWER_PARTIAL,
     ANSWER_UNANSWERED,
 )
 from jarvisrag.answer.fallbacks import _answer_from_general_knowledge, _evidence_present_fallback
@@ -393,6 +394,36 @@ def _draft_answer(turn: Turn, runtime: QueryRuntime) -> None:
         turn.response_text = ""
 
 
+_COMPLETENESS_RANK = {ANSWER_UNANSWERED: 0, ANSWER_PARTIAL: 1, ANSWER_COMPLETE: 2}
+
+
+def _dated_cascade_answer(cascade: dict, turn: Turn) -> dict | None:
+    """How a cascade answer judged outdated may be used: it never displaces
+    current figures. After a first answer that supplied part of what was asked
+    it is ADDED below that answer; it replaces only a first answer that
+    supplied nothing. Either way it opens with a notice of the year it is from,
+    so dated rules or figures never read as current. When it supplies no more
+    than the first answer did, the first answer stands (None)."""
+    primary = turn.answer_completeness if turn.review_passed else ANSWER_UNANSWERED
+    if _COMPLETENESS_RANK.get(cascade["completeness"], 0) <= _COMPLETENESS_RANK.get(primary, 0):
+        debug_print("[debug] Domain cascade: only a dated answer, no stronger than the first; keeping the first.")
+        return None
+    when = f"from {cascade['year']}" if cascade.get("year") else "from an earlier year"
+    if primary == ANSWER_UNANSWERED:
+        notice = f"Note: this answer is {when} and is dated; the current rules or amounts may differ."
+        return {**cascade, "response_text": f"{notice}\n\n{cascade['response_text']}"}
+    notice = f"Note: the following is {when} and is dated; the current rules or amounts may differ."
+    refs = list(turn.home_evidence_refs or [])
+    return {
+        **cascade,
+        "response_text": f"{turn.response_text}\n\n{notice}\n\n{cascade['response_text']}",
+        "review_reason": turn.review_reason,
+        "evidence_lines": list(turn.evidence_lines or []) + list(cascade["evidence_lines"]),
+        "refs": refs + [ref for ref in cascade["refs"] if ref not in refs],
+        "superseded": set(turn.domain_superseded or ()) | set(cascade["superseded"]),
+    }
+
+
 def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     """Failure-triggered domain cascade (G1): the primary answer (home/main +
     any keyword-routed domain) did not fully answer -- either it failed
@@ -421,6 +452,8 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
         cascade = _cascade_domain_answer(
             turn.effective_query, unconsulted, turn.mcp_evidence, runtime.llm
         )
+        if cascade and cascade.get("dated"):
+            cascade = _dated_cascade_answer(cascade, turn)
         if cascade:
             debug_print(
                 f"[debug] Domain cascade answered from {cascade['domain_names']}; adopting it."

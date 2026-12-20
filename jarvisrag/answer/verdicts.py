@@ -5,6 +5,7 @@ evidence about the question at all, and whether a new message continues the
 previous exchange. Each is a one-word model verdict with a rule-based fallback.
 """
 
+import re
 import weakref
 from datetime import date
 from typing import Any
@@ -413,6 +414,46 @@ def _answer_is_outdated(user_query: str, response_text: str, sources: list[str],
     if not verdict.startswith("CURRENT"):
         debug_print(f"[debug] Unrecognized answer period verdict: {verdict[:60]}; keeping the answer.")
     return False
+
+
+_ANSWER_YEAR_PROMPT = (
+    "Today is {today}. An answer was written from the passages below, and it gives rules or figures as they stood "
+    "at an earlier time.\n"
+    "Which year do those rules or figures apply to, as the passages state it? Reply with the four-digit year only, "
+    "or NONE when the passages do not state it.\n\n"
+    "Passages:\n{passages}\n\n"
+    "Answer: {answer}\n\n"
+    "Year:"
+)
+
+
+_YEAR_PASSAGE_CHARS = 6000
+
+
+def _answer_period_year(response_text: str, passages: list[str], llm_client: Any) -> int | None:
+    """The earlier year a dated answer's rules or figures apply to, read by the
+    model from the passages it was written from. Kept only when that year is
+    written in the passages or the answer, and is before this year, so a guess
+    is never shown to the user as the year; otherwise None."""
+    if llm_client is None or not (response_text or "").strip():
+        return None
+    text = "\n".join(" ".join(str(line).split()) for line in (passages or []))
+    prompt = _ANSWER_YEAR_PROMPT.format(
+        today=date.today().strftime("%B %d, %Y"),
+        passages=text[:_YEAR_PASSAGE_CHARS] or "(none)",
+        answer=" ".join(response_text.split())[:_PERIOD_ANSWER_CHARS],
+    )
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        reply = " ".join((response.message.content or "").split())
+    except Exception as exc:
+        debug_print(f"[debug] Answer year check failed ({type(exc).__name__}); naming no year.")
+        return None
+    match = re.match(r"\s*((?:19|20)\d{2})\b", reply)
+    if not match or int(match.group(1)) >= date.today().year:
+        return None
+    written = re.search(rf"\b{match.group(1)}\b", text[:_YEAR_PASSAGE_CHARS] + " " + response_text)
+    return int(match.group(1)) if written else None
 
 
 _FIGURES_FIT_PROMPT = (

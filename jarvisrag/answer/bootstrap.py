@@ -520,9 +520,14 @@ def _build_domains(embed_model, llm) -> list[Domain]:
     Each domain persists into its OWN collection + directory, so it has its own
     docstore (BM25 cannot leak into or crowd the main index, no persist/collection
     collision with production) AND it reloads on later startups instead of
-    re-embedding. A domain is consulted only when a query matches its routing
-    terms (handled in the answer layer). Active whenever a set with match_any and
-    a present corpus_dir exists; any per-set failure is logged and skipped."""
+    re-embedding. A domain is consulted when a query matches its routing terms
+    (handled in the answer layer) or, like every domain, by the cascade when the
+    first answer falls short. A fallback_only set gets no routing terms, so the
+    cascade is its only way in: a broad reference (e.g. a general tax guide)
+    then adds its detail only where the focused sources did not answer, instead
+    of lengthening every answer its terms would match. Active whenever a set
+    with match_any (or fallback_only) and a present corpus_dir exists; any
+    per-set failure is logged and skipped."""
     try:
         sets = load_document_sources()
     except Exception as exc:
@@ -532,8 +537,9 @@ def _build_domains(embed_model, llm) -> list[Domain]:
     top_k = int(os.environ.get("JARVIS_RETRIEVAL_TOP_K", DEFAULT_RETRIEVAL_TOP_K))
     domains: list[Domain] = []
     for doc_set in sets:
-        if not doc_set.match_any or not os.path.isdir(doc_set.corpus_dir):
+        if not (doc_set.match_any or doc_set.fallback_only) or not os.path.isdir(doc_set.corpus_dir):
             continue
+        match_any = [] if doc_set.fallback_only else doc_set.match_any
         # Persist each domain into its OWN collection + directory: isolated
         # docstore (no BM25 leak, no collision with the main index) that reloads
         # on later startups instead of re-embedding.
@@ -583,11 +589,12 @@ def _build_domains(embed_model, llm) -> list[Domain]:
             name=doc_set.name,
             retriever=retriever,
             index=domain_index,
-            match_any=doc_set.match_any,
+            match_any=match_any,
             label=doc_set.label or doc_set.name,
             corpus_dir=os.path.abspath(doc_set.corpus_dir),
         ))
-        print(f"[jarvis] Domain corpus '{doc_set.name}' loaded ({len(docs)} docs); routes on {doc_set.match_any}.")
+        routing = f"routes on {match_any}" if match_any else "consulted only when the other sources fall short"
+        print(f"[jarvis] Domain corpus '{doc_set.name}' loaded ({len(docs)} docs); {routing}.")
     return domains
 
 

@@ -23,6 +23,10 @@ __pycache__/
 # must never be committed (may contain PII and access/refresh tokens).
 jarvis_storage/
 
+# Private additions to document_sources.json (documents that would reveal where the
+# user lives, e.g. a state 529 plan); merged in by jarvisrag.docsync.sources.
+document_sources.local.json
+
 # docsync's per-set notes (fetch state, last refresh), wherever a set's files live.
 .docsync_state.json
 .docsync_last_refresh.json

@@ -219,12 +219,14 @@ def _scope_file_paths(manifest: Dict[str, Any]) -> set[str]:
 
 
 def _is_deleted_file(file_path: Optional[str]) -> bool:
-    """An indexed absolute path whose file is gone while its folder remains.
+    """An indexed file whose file is gone while its folder remains.
 
     Requiring the folder keeps an unmounted drive or a moved folder from being
-    mistaken for a deletion; relative or synthetic paths are never treated as
-    deleted."""
-    if not file_path or not os.path.isabs(file_path):
+    mistaken for a deletion. A relative path (a domain corpus is named relative
+    to the working folder in its recipe) is checked from the working folder, as
+    it was loaded; a name with no folder part (a synthetic entry such as a
+    summary) is never treated as deleted."""
+    if not file_path or not os.path.dirname(file_path):
         return False
     return not os.path.exists(file_path) and os.path.isdir(os.path.dirname(file_path))
 

@@ -923,9 +923,10 @@ class DomainCascadeTests(unittest.TestCase):
                 ans._cascade_domain_answer("q", self._domains(), [], llm=Mock())
             )
 
-    def test_an_answer_for_an_earlier_period_is_not_adopted(self):
+    def test_an_answer_for_an_earlier_period_is_only_a_last_resort(self):
         # An old email can give a since-changed rule or amount; adopted as the
-        # answer it would read as current. The next domain is tried instead.
+        # answer it would read as current. The next domain is tried instead, and
+        # the dated answer comes back, marked, only when nothing current answers.
         import jarvisrag.answer.pipeline as ans
 
         def answer(query, evidence, llm):
@@ -944,12 +945,39 @@ class DomainCascadeTests(unittest.TestCase):
             out = ans._cascade_domain_answer("What is the fee?", self._two_domains(), [], llm=Mock())
         self.assertEqual(out["domain_names"], ["reference"])
         self.assertEqual(out["response_text"], "The fee is $12.")
+        self.assertFalse(out["dated"])
         self.assertEqual(check.call_args_list[0].args[2], ["mail.doc"])  # judged with its sources
+        # Every answer is dated: the NEWEST wins, however relevant the older one is.
+        years = {"mail": 2021, "reference": 2025}
+
+        def year(text, passages, llm):
+            return next(y for name, y in years.items() if any(name in line for line in passages))
+
         with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
+        ), _patch_answer("_corpus_relevance", side_effect=lambda q, index: 1.0 if index == "mail-index" else 0.5
         ), _patch_answer("_answer_with_review_loop", return_value=("The fee was $10 under the old schedule.", True, "ok")
-        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
-        ), _patch_answer("_answer_is_outdated", side_effect=outdated):
-            self.assertIsNone(ans._cascade_domain_answer("What is the fee?", self._two_domains(), [], llm=Mock()))
+        ), _patch_answer("_answer_completeness", side_effect=[ans.ANSWER_COMPLETE, ans.ANSWER_PARTIAL]
+        ), _patch_answer("_answer_is_outdated", side_effect=outdated
+        ), _patch_answer("_answer_period_year", side_effect=year):
+            out = ans._cascade_domain_answer("What is the fee?", self._two_domains(), [], llm=Mock())
+        self.assertTrue(out["dated"])
+        self.assertEqual((out["domain_names"], out["year"]), (["reference"], 2025))
+
+    def test_a_dated_answer_year_must_be_written_in_its_passages(self):
+        from datetime import date
+        from jarvisrag.answer.verdicts import _answer_period_year
+        last, older, now = date.today().year - 1, date.today().year - 3, date.today().year
+        passages = [f"- guide.pdf, page 2: For {last}, the gross income limit is $5,000."]
+
+        def llm(reply):
+            client = Mock()
+            client.chat.return_value.message.content = reply
+            return client
+
+        self.assertEqual(_answer_period_year("The limit is $5,000.", passages, llm(str(last))), last)
+        self.assertIsNone(_answer_period_year("The limit is $5,000.", passages, llm(str(older))))  # a guess
+        self.assertIsNone(_answer_period_year(f"For {now}, $5,000.", [f"{now}"], llm(str(now))))  # not earlier
+        self.assertIsNone(_answer_period_year("The limit is $5,000.", passages, llm("NONE")))
 
     @staticmethod
     def _two_domains():
@@ -1224,6 +1252,39 @@ class CascadeTriggerTests(unittest.TestCase):
         cascade.assert_called_once()
         self.assertEqual(turn["response_text"], self._PRIMARY)
         self.assertEqual(judge.call_count, 1)  # the clarification check reuses the verdict
+
+    def test_a_dated_answer_never_displaces_current_figures_and_names_its_year(self):
+        import jarvisrag.answer.pipeline as ans
+        from types import SimpleNamespace
+        dated = {
+            "response_text": "The return tracking number was ZX-1.",
+            "review_reason": "ok",
+            "evidence_lines": ["- mail.emlx: tracking ZX-1 (mail.emlx)"],
+            "refs": ["mail.emlx"],
+            "superseded": set(),
+            "domain_names": ["mail"],
+            "completeness": ans.ANSWER_COMPLETE,
+            "dated": True,
+            "year": 2025,
+        }
+        # After a partial first answer it is added below it, under its notice.
+        turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, dated)
+        self.assertEqual(
+            turn["response_text"],
+            f"{self._PRIMARY}\n\nNote: the following is from 2025 and is dated; the current rules or amounts may "
+            "differ.\n\nThe return tracking number was ZX-1.",
+        )
+        # No stronger than the first answer: the first one stands.
+        turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, {**dated, "completeness": ans.ANSWER_PARTIAL})
+        self.assertEqual(turn["response_text"], self._PRIMARY)
+        # It replaces only a first answer that supplied nothing; no stated year is not guessed.
+        nothing = SimpleNamespace(review_passed=False, answer_completeness="")
+        out = ans._dated_cascade_answer({**dated, "year": None}, nothing)
+        self.assertEqual(
+            out["response_text"],
+            "Note: this answer is from an earlier year and is dated; the current rules or amounts may differ.\n\n"
+            "The return tracking number was ZX-1.",
+        )
 
 
 class StickyDomainRoutingTests(unittest.TestCase):

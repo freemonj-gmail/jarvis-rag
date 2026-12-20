@@ -78,13 +78,16 @@ class DocSource:
 class DocSet:
     """A named group of remote documents synced into one corpus directory.
 
-    ``match_any``/``label`` are optional routing metadata consumed by the
-    domain-corpus layer (not by docsync itself)."""
+    ``match_any``/``label``/``fallback_only`` are optional routing metadata
+    consumed by the domain-corpus layer (not by docsync itself). A
+    ``fallback_only`` set is never routed to by its terms: it is consulted only
+    when the answer from the other sources falls short."""
     name: str
     corpus_dir: str
     documents: list[DocSource] = field(default_factory=list)
     match_any: list[str] = field(default_factory=list)
     label: str = ""
+    fallback_only: bool = False
     type: str = "remote"          # "remote" (URL documents) | "mail" (local Apple Mail store)
     mail_root: str = ""           # mail sets: path to the Apple Mail store (default ~/Library/Mail)
     exclude_folders: list[str] = field(default_factory=list)  # mail sets: mailbox names to skip
@@ -93,14 +96,18 @@ class DocSet:
     include_accounts: list[str] = field(default_factory=list)
 
 
-def load_document_sources(config_path: Optional[str] = None) -> list[DocSet]:
-    """Load the committed source recipe. Never raises on missing/invalid file."""
-    path = config_path or os.environ.get("JARVIS_DOCUMENT_SOURCES", _DEFAULT_CONFIG)
+_LOCAL_CONFIG = "document_sources.local.json"
+
+
+def _parse_sets(path: str, require_corpus_dir: bool = True) -> list[DocSet] | None:
+    """The sets in one recipe file; None when it is missing or unreadable. A
+    set without a corpus_dir is skipped unless ``require_corpus_dir`` is off
+    (a local set that only extends a committed one names none)."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
-        return []
+        return None
     sets: list[DocSet] = []
     for entry in raw.get("sets", []) if isinstance(raw, dict) else []:
         try:
@@ -109,12 +116,15 @@ def load_document_sources(config_path: Optional[str] = None) -> list[DocSet]:
                 for d in entry.get("documents", [])
                 if isinstance(d, dict) and d.get("name") and d.get("url")
             ]
+            if require_corpus_dir and not entry.get("corpus_dir"):
+                continue
             sets.append(DocSet(
                 name=str(entry["name"]),
-                corpus_dir=str(entry["corpus_dir"]),
+                corpus_dir=str(entry.get("corpus_dir", "")),
                 documents=docs,
                 match_any=[str(t) for t in entry.get("match_any", [])],
                 label=str(entry.get("label", "")),
+                fallback_only=entry.get("fallback_only") is True,
                 type=str(entry.get("type", "remote")),
                 mail_root=str(entry.get("mail_root", "")),
                 exclude_folders=[str(t) for t in entry.get("exclude_folders", [])],
@@ -122,6 +132,42 @@ def load_document_sources(config_path: Optional[str] = None) -> list[DocSet]:
         except (KeyError, TypeError):
             continue
     return sets
+
+
+def _merge_local_sets(sets: list[DocSet], local: list[DocSet]) -> list[DocSet]:
+    """Add the private local recipe's sets to the committed ones. A local set
+    named like a committed one adds its documents and routing terms to it; any
+    other local set is added whole (it must name its own corpus_dir)."""
+    by_name = {doc_set.name: doc_set for doc_set in sets}
+    for extra in local:
+        base = by_name.get(extra.name)
+        if base is None:
+            if extra.corpus_dir:
+                sets.append(extra)
+                by_name[extra.name] = extra
+            continue
+        known = {doc.name for doc in base.documents}
+        base.documents.extend(doc for doc in extra.documents if doc.name not in known)
+        base.match_any.extend(term for term in extra.match_any if term not in base.match_any)
+    return sets
+
+
+def load_document_sources(config_path: Optional[str] = None) -> list[DocSet]:
+    """Load the source recipe. Never raises on missing/invalid file.
+
+    With no explicit recipe, the committed document_sources.json is merged with
+    an optional, git-ignored document_sources.local.json beside it: documents a
+    user keeps private (a state-specific plan reveals where they live) without
+    publishing them in the committed recipe. An explicit recipe (argument or
+    JARVIS_DOCUMENT_SOURCES, as the evaluations use) is read alone."""
+    explicit = config_path or os.environ.get("JARVIS_DOCUMENT_SOURCES")
+    sets = _parse_sets(explicit or _DEFAULT_CONFIG)
+    if sets is None:
+        return []
+    if explicit:
+        return sets
+    local = _parse_sets(os.path.join(os.path.dirname(_DEFAULT_CONFIG), _LOCAL_CONFIG), require_corpus_dir=False)
+    return _merge_local_sets(sets, local or [])
 
 
 def _sha256_file(path: str) -> Optional[str]:

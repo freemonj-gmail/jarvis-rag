@@ -28,8 +28,16 @@ How it works:
   first). A domain that answers fully wins; otherwise the first one that answers
   at least part of the question is kept. A fallback answer that gives rules, rates,
   prices or limits as they stood before the time the question asks about (now, when
-  it names no time) — an old email about a since-changed benefit — is not adopted;
-  one short model verdict judges this from today's date and the sources' own dates.
+  it names no time) — an old email about a since-changed benefit — is used only as
+  a last resort, when no current answer supplies anything, and never displaces
+  current figures: it is added below a first answer that supplied part of what
+  was asked, and replaces only one that supplied nothing. Of several such answers
+  the newest is used, not the most relevant. It always opens with a notice of the
+  year its passages state ("the following is from 2025 and is dated"; "an earlier
+  year" when they state none), so a publication between editions still answers
+  without reading as current. One short model verdict judges this from today's
+  date and the sources' own dates; another reads the year, which is shown only
+  when the passages or the answer contain it.
   Answers that already succeed never touch a non-matching domain.
 - **Merged like MCP evidence.** When a domain matches, its evidence is prepended
   as high-precedence context (after any MCP evidence, before local evidence).
@@ -44,9 +52,17 @@ How it works:
   `make docs-refresh` changes a file, only the changed documents are re-embedded,
   and the old chunks of changed or deleted files are removed from the index.
 
-A domain self-activates when its entry has `match_any` routing terms and its
-`corpus_dir` exists; otherwise it is silently skipped. Any per-domain failure is
-logged and never blocks startup.
+A domain self-activates when its entry has `match_any` routing terms (or is
+fallback-only, below) and its `corpus_dir` exists; otherwise it is silently
+skipped. Any per-domain failure is logged and never blocks startup.
+
+**Fallback-only domains.** A broad reference that touches nearly every question
+in its field — IRS Publication 17 covers almost all of federal income tax — would
+add its full detail to every answer its terms matched, making answers longer and
+slower without making them more correct. Mark such a set `"fallback_only": true`
+(and give it no `match_any`): it is never routed to by terms and is consulted only
+by the fallback above, when the answer from the other sources falls short (for
+example, who qualifies for a credit when the focused sources give only its amount).
 
 ## Keeping remote sources fresh (docsync)
 
@@ -70,6 +86,19 @@ regardless of the cached hash/ETag, and `--config` points at an alternate recipe
 Before refreshing, each set prints when it was last refreshed and how many
 documents changed then (kept in a `.docsync_last_refresh.json` beside the set's
 files).
+
+**Private documents.** Some sources would reveal where you live if they were
+listed in the committed recipe — a state's 529 college-savings plan, for example.
+List those in `document_sources.local.json` beside `document_sources.json` (it is
+git-ignored). A local set named like a committed one adds its documents and
+routing terms to it; any other local set must give its own `corpus_dir`. The local
+file is merged only when no explicit recipe is given, so `--config` and the
+evaluations' `JARVIS_DOCUMENT_SOURCES` read their recipe alone:
+
+```json
+{"sets": [{"name": "education", "match_any": ["<state> 529"],
+           "documents": [{"name": "State_529_Plan_Description.pdf", "url": "https://..."}]}]}
+```
 
 It downloads each declared document into its `corpus_dir`, compares the new bytes
 against the on-disk copy by SHA-256, and **rewrites only when the content changed**
