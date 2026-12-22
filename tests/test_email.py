@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import struct
@@ -18,6 +19,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -113,6 +115,36 @@ class DomainCollectionTests(unittest.TestCase):
         self.assertEqual([(d.name, d.match_any) for d in domains], [("guide", [])])
         # Its own terms do not route to it; only the cascade (every unconsulted domain) reaches it.
         self.assertEqual(_domains_for_turn("Who qualifies for the credit?", domains), ([], []))
+
+    def test_a_follow_up_is_never_routed_straight_to_earlier_editions(self):
+        from jarvisrag.answer.domains import _domains_for_turn
+        from jarvisrag.answer.runtime import Domain as RuntimeDomain
+
+        guide = RuntimeDomain(name="guide", retriever=Mock())
+        earlier = RuntimeDomain(name="guide_editions", retriever=Mock(), earlier_editions=True, current=guide)
+        active, _keyword = _domains_for_turn("And how did it change from 2024 to 2025?", [guide, earlier],
+                                             ["guide", "guide_editions"])
+        self.assertEqual([d.name for d in active], ["guide"])
+
+    def test_earlier_editions_become_a_fallback_domain_linked_to_the_current_one(self):
+        from jarvisrag.answer import bootstrap
+        from jarvisrag.docsync.editions import editions_dir
+
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as persist:
+            corpus = os.path.join(root, "reference_corpus")
+            os.makedirs(editions_dir(corpus))
+            os.makedirs(corpus)
+            Path(editions_dir(corpus), "guide (2024 tax year, published 2025-01).pdf").write_bytes(b"x")
+            reference = DocSet(name="reference", corpus_dir=corpus, match_any=["reference"])
+            with patch.object(bootstrap, "PERSIST_DIR", persist), \
+                    patch.object(bootstrap, "load_document_sources", return_value=[reference]), \
+                    patch.object(bootstrap, "_load_corpus_documents", return_value=[Document(text="Synthetic guide content.")]), \
+                    patch.object(bootstrap, "_build_index", return_value=(Mock(), Mock(), "query", "milvus")), \
+                    patch.object(bootstrap, "build_hybrid_retriever", return_value=Mock()):
+                current, earlier = bootstrap._build_domains(Mock(), Mock())
+        self.assertEqual((earlier.name, earlier.match_any, earlier.earlier_editions), ("reference_editions", [], True))
+        self.assertIs(earlier.current, current)
+        self.assertFalse(current.earlier_editions)
 
 
 class MailStartupTests(unittest.TestCase):
@@ -723,6 +755,102 @@ class RemoteRefreshTests(unittest.TestCase):
                 self.assertEqual([(s.name, len(s.documents)) for s in alone], [("reference", 1)])
                 with patch.dict(os.environ, {"JARVIS_DOCUMENT_SOURCES": committed}):
                     self.assertEqual(len(docsync_sources.load_document_sources()[0].documents), 1)
+
+
+class EditionTests(unittest.TestCase):
+    """A refresh that brings a newer edition keeps the copy it replaces, named
+    for when that copy was published (docsync.editions)."""
+
+    class _Reader:
+        """Stands in for the model: reads the printed "Tax year" and "(Rev. M/YYYY)"
+        from the opening text only, as the prompt asks."""
+
+        def chat(self, messages):
+            opening = messages[0].content.split("Opening text:\n", 1)[1].split("\n\nClosing text:", 1)[0]
+            tax = re.search(r"Tax year (\d{4})", opening)
+            rev = re.search(r"\(Rev\. (\d{1,2})/(\d{4})\)", opening)
+            published = f"{rev.group(2)}-{int(rev.group(1)):02d}" if rev else "NONE"
+            reply = f"PUBLISHED: {published}; TAX YEAR: {tax.group(1) if tax else 'NONE'}"
+            return SimpleNamespace(message=SimpleNamespace(content=reply))
+
+    @staticmethod
+    def _edition(year, month):
+        return f"Reference guide. Tax year {year}. (Rev. {month}/{year + 1})".encode()
+
+    def test_a_newer_edition_keeps_the_replaced_copy_named_for_its_publication(self):
+        import httpx
+        from jarvisrag.docsync import editions
+
+        with tempfile.TemporaryDirectory(prefix="jarvis_editions_") as root:
+            corpus = os.path.join(root, "reference_corpus")
+            source = docsync_sources.DocSource(name="guide.txt", url="https://example.com/guide.txt")
+            doc_set = DocSet(name="reference", corpus_dir=corpus, documents=[source])
+            reader = self._Reader()
+
+            def keep(name, old, new):
+                editions.archive_replaced(corpus, name, old, new, reader)
+
+            request = httpx.Request("GET", source.url)
+            bodies = [self._edition(2022, 1), self._edition(2023, 1), self._edition(2023, 6),
+                      self._edition(2024, 1), self._edition(2025, 1), self._edition(2026, 1)]
+            with patch.object(httpx, "Client") as factory:
+                factory.return_value.__enter__.return_value.get.side_effect = [
+                    httpx.Response(200, content=body, request=request) for body in bodies]
+                for _ in bodies:
+                    docsync_sources.refresh_document_set(doc_set, keep_edition=keep)
+            kept = sorted(os.listdir(editions.editions_dir(corpus)))
+            # 2023's June revision replaced its January copy as the current file and
+            # was kept once 2024 arrived; only the newest three years remain.
+            self.assertEqual(kept, [
+                "guide (2023 tax year, published 2024-06).txt",
+                "guide (2024 tax year, published 2025-01).txt",
+                "guide (2025 tax year, published 2026-01).txt",
+            ])
+            with open(os.path.join(editions.editions_dir(corpus), kept[0]), "rb") as handle:
+                self.assertEqual(handle.read(), self._edition(2023, 6))
+            with open(os.path.join(corpus, "guide.txt"), "rb") as handle:
+                self.assertEqual(handle.read(), self._edition(2026, 1))
+            # The temporary download never stays in the corpus, where it would be indexed.
+            self.assertEqual(sorted(n for n in os.listdir(corpus) if not n.startswith(".")), ["guide.txt"])
+
+    def test_a_printed_date_wins_over_the_file_date_and_a_guess_is_refused(self):
+        import fitz
+        from jarvisrag.docsync import editions
+
+        def model(reply):
+            return SimpleNamespace(chat=lambda messages: SimpleNamespace(message=SimpleNamespace(content=reply)))
+
+        with tempfile.TemporaryDirectory(prefix="jarvis_editions_") as folder:
+            path = os.path.join(folder, "booklet.pdf")
+            pdf = fitz.open()
+            pdf.new_page().insert_text((72, 72), "Benefits booklet (3/2024) previous editions obsolete")
+            pdf.set_metadata({"modDate": "D:20250610120000"})
+            pdf.save(path)
+            pdf.close()
+            printed = editions.read_edition(path, model("PUBLISHED: 2024-03; TAX YEAR: NONE"))
+            self.assertEqual((printed.published, printed.tax_year), ("2024-03", None))
+            # A year not written in the document is a guess: the file's modified date is used.
+            self.assertEqual(editions.read_edition(path, model("PUBLISHED: 2019-05; TAX YEAR: NONE")).published, "2025-06")
+            self.assertEqual(editions.read_edition(path, model("PUBLISHED: NONE; TAX YEAR: NONE")).published, "2025-06")
+            self.assertIsNone(editions.read_edition(path, None))  # without the model nothing printed can be told
+
+    def test_an_added_edition_must_be_earlier_than_the_current_copy(self):
+        from jarvisrag.docsync import editions
+
+        with tempfile.TemporaryDirectory(prefix="jarvis_editions_") as root:
+            corpus = os.path.join(root, "reference_corpus")
+            os.makedirs(corpus)
+            with open(os.path.join(corpus, "guide.txt"), "wb") as handle:
+                handle.write(self._edition(2025, 1))
+            older, same = os.path.join(root, "older.txt"), os.path.join(root, "same.txt")
+            for path, body in ((older, self._edition(2024, 1)), (same, self._edition(2025, 3))):
+                with open(path, "wb") as handle:
+                    handle.write(body)
+            kept, _why = editions.add_edition(corpus, "guide.txt", older, self._Reader())
+            self.assertEqual(kept, "guide (2024 tax year, published 2025-01).txt")
+            kept, why = editions.add_edition(corpus, "guide.txt", same, self._Reader())
+            self.assertIsNone(kept)
+            self.assertIn("not earlier", why)
 
 
 class MailExclusionTests(unittest.TestCase):

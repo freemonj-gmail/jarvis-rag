@@ -979,6 +979,78 @@ class DomainCascadeTests(unittest.TestCase):
         self.assertIsNone(_answer_period_year(f"For {now}, $5,000.", [f"{now}"], llm(str(now))))  # not earlier
         self.assertIsNone(_answer_period_year("The limit is $5,000.", passages, llm("NONE")))
 
+    def test_earlier_editions_only_for_an_earlier_time_and_with_the_current_edition(self):
+        import jarvisrag.answer.pipeline as ans
+        from jarvisrag.answer import verdicts as answer_verdicts
+        current = Domain(name="reference", retriever=object(), index="ref-index")
+        earlier = Domain(name="reference_editions", retriever=object(), index="old-index",
+                         earlier_editions=True, current=current)
+        searched = []
+        queries = []
+
+        def evidence(query, domains, keep=None):
+            searched.append([d.name for d in domains])
+            queries.append(query)
+            return ([f"- {d.name}.doc: text ({d.name}.doc)" for d in domains], [f"{d.name}.doc" for d in domains], set())
+
+        with _patch_answer("_retrieve_domain_evidence", side_effect=evidence
+        ), _patch_answer("_answer_with_review_loop", return_value=("The fee was $10 in 2024 and is $12 now.", True, "ok")
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
+        ), _patch_answer("_answer_is_outdated", return_value=False):
+            with _patch_answer("_question_time", return_value=answer_verdicts.QUESTION_NOW):
+                self.assertIsNone(ans._cascade_domain_answer("What is the fee?", [earlier], [], llm=Mock()))
+            self.assertEqual(searched, [])
+            # One earlier time: the earlier editions alone, so this year's wording cannot pass for that year's.
+            with _patch_answer("_question_time", return_value=answer_verdicts.QUESTION_EARLIER):
+                ans._cascade_domain_answer("What was the fee in 2024?", [current, earlier], [], llm=Mock())
+            self.assertEqual(searched, [["reference_editions"]])  # tried first, complete, so the only attempt
+            self.assertEqual(queries, ["What was the fee in 2024?"])
+            # A change between named years: each year asked on its own, in its own edition, then compared.
+            with _patch_answer("_question_time", return_value=answer_verdicts.QUESTION_CHANGE
+            ), _patch_answer("_question_subject", return_value="the fee"):
+                out = ans._cascade_domain_answer("How did the fee change from 2024 to 2025?", [earlier], [], llm=Mock())
+        self.assertEqual(searched[1:], [["reference", "reference_editions"]] * 2)
+        self.assertEqual(queries[1:], ["What was the fee in 2024?", "What was the fee in 2025?"])
+        self.assertEqual(out["evidence_lines"], ["- 2024: The fee was $10 in 2024 and is $12 now.",
+                                                 "- 2025: The fee was $10 in 2024 and is $12 now."])
+        self.assertEqual(out["domain_names"], ["reference_editions"])
+
+    def test_pooled_current_edition_passages_are_named_for_their_publication(self):
+        import tempfile
+        from pathlib import Path
+        from jarvisrag.answer.domains import _with_current_edition_labels
+        from jarvisrag.docsync.editions import Edition
+
+        with tempfile.TemporaryDirectory() as corpus:
+            Path(corpus, "Guide.pdf").write_bytes(b"x")
+            current = Domain(name="reference", retriever=object(), corpus_dir=corpus)
+            lines = ["- Guide.pdf, page 36: less than $5,200 for the year.",
+                     "- Guide (2024 tax year, published 2025-01).pdf, page 37: less than $5,050."]
+            with patch("jarvisrag.answer.domains.current_edition", return_value=Edition("2026-01", 2025)):
+                out, refs = _with_current_edition_labels(lines, ["Guide.pdf, page 36"], current, Mock())
+        self.assertEqual(out[0], "- Guide (2025 tax year, published 2026-01).pdf, page 36: less than $5,200 for the year.")
+        self.assertEqual(out[1], lines[1])
+        self.assertEqual(refs, ["Guide (2025 tax year, published 2026-01).pdf, page 36"])
+
+    def test_editions_are_kept_only_for_the_years_a_question_names(self):
+        import tempfile
+        from pathlib import Path
+        from jarvisrag.answer.domains import _named_year_files
+        from jarvisrag.docsync.editions import Edition
+
+        with tempfile.TemporaryDirectory() as corpus:
+            Path(corpus, "Guide.pdf").write_bytes(b"x")
+            current = Domain(name="reference", retriever=object(), corpus_dir=corpus)
+            with patch("jarvisrag.answer.domains.current_edition", return_value=Edition("2026-01", 2025)):
+                keep = _named_year_files("How did the limit change from 2024 to 2025?", current, Mock())
+                self.assertTrue(keep("Guide.pdf"))  # the current edition covers 2025
+                self.assertTrue(keep("Guide (2024 tax year, published 2025-01).pdf"))
+                self.assertFalse(keep("Guide (2023 tax year, published 2024-03).pdf"))
+                self.assertTrue(keep("Booklet (published 2024-05).pdf"))
+                self.assertTrue(keep("Notes.pdf"))  # no edition to tell: kept
+                self.assertFalse(_named_year_files("How did it change from 2022 to 2023?", current, Mock())("Guide.pdf"))
+        self.assertIsNone(_named_year_files("What changed since the last edition?", None, Mock()))
+
     @staticmethod
     def _two_domains():
         return [
@@ -987,7 +1059,7 @@ class DomainCascadeTests(unittest.TestCase):
         ]
 
     @staticmethod
-    def _per_domain_evidence(query, domains):
+    def _per_domain_evidence(query, domains, keep=None):
         name = domains[0].name
         return ([f"- {name}.doc: {name} text ({name}.doc)"], [f"{name}.doc"], set())
 
@@ -997,7 +1069,7 @@ class DomainCascadeTests(unittest.TestCase):
         import jarvisrag.answer.pipeline as ans
         calls = []
 
-        def record(query, domains):
+        def record(query, domains, keep=None):
             calls.append([d.name for d in domains])
             return self._per_domain_evidence(query, domains)
 
@@ -1029,7 +1101,7 @@ class DomainCascadeTests(unittest.TestCase):
         import jarvisrag.answer.pipeline as ans
         order = []
 
-        def record(query, domains):
+        def record(query, domains, keep=None):
             order.append(domains[0].name)
             return self._per_domain_evidence(query, domains)
 
@@ -1268,18 +1340,23 @@ class CascadeTriggerTests(unittest.TestCase):
             "year": 2025,
         }
         # After a partial first answer it is added below it, under its notice.
-        turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, dated)
+        with _patch_answer("_evidence_concerns_question", return_value=True):
+            turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, dated)
         self.assertEqual(
             turn["response_text"],
             f"{self._PRIMARY}\n\nNote: the following is from 2025 and is dated; the current rules or amounts may "
             "differ.\n\nThe return tracking number was ZX-1.",
         )
+        # A partial first answer whose evidence is about something else is replaced.
+        with _patch_answer("_evidence_concerns_question", return_value=False):
+            turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, dated)
+        self.assertTrue(turn["response_text"].startswith("Note: this answer is from 2025 and is dated"))
         # No stronger than the first answer: the first one stands.
         turn, _cascade, _judge = self._run(ans.ANSWER_PARTIAL, {**dated, "completeness": ans.ANSWER_PARTIAL})
         self.assertEqual(turn["response_text"], self._PRIMARY)
         # It replaces only a first answer that supplied nothing; no stated year is not guessed.
         nothing = SimpleNamespace(review_passed=False, answer_completeness="")
-        out = ans._dated_cascade_answer({**dated, "year": None}, nothing)
+        out = ans._dated_cascade_answer({**dated, "year": None}, nothing, Mock())
         self.assertEqual(
             out["response_text"],
             "Note: this answer is from an earlier year and is dated; the current rules or amounts may differ.\n\n"

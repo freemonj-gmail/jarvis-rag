@@ -30,7 +30,11 @@ CALCULATED_LABEL = "Calculated by Jarvis"
 
 _INLINE_CITATION_RE = re.compile(
     r"\s*(?:"
-    r"\([^()\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^()\n]*?\)"
+    # A file name may hold one balanced "(...)" ("Resume (1).pdf", an earlier
+    # edition "Guide (2024 tax year, published 2025-01).pdf"), so the citation
+    # around it is removed whole instead of leaving "(the document." behind.
+    r"\((?:[^()\n]|\([^()\n]*\))*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)"
+    r"(?:[^()\n]|\([^()\n]*\))*?\)"
     # The same citation in square brackets ("[report.pdf, page 3]").
     r"|\[[^\[\]\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^\[\]\n]*?\]"
     r"|[\(\[]\s*" + re.escape(CALCULATED_LABEL) + r"\s*[\)\]]"

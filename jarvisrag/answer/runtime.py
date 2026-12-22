@@ -23,6 +23,11 @@ class Domain:
     match_any: list[str] = field(default_factory=list)
     label: str = ""
     corpus_dir: str = ""
+    # An earlier-editions domain (docsync.editions) is consulted only for a
+    # question about an earlier time or a change over time, searched together
+    # with the domain holding the current edition (None when that is not loaded).
+    earlier_editions: bool = False
+    current: Domain | None = None
 
 
 @dataclass

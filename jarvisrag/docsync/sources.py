@@ -12,7 +12,7 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 
 
 # Browser-like headers: opm.gov rejects a bare user agent, and ssa.gov (Akamai)
@@ -209,8 +209,16 @@ def _save_state(corpus_dir: str, state: dict) -> bool:
                 pass
 
 
-def refresh_document_set(doc_set: DocSet, force: bool = False) -> tuple[list[str], list[str], list[str]]:
+def refresh_document_set(
+    doc_set: DocSet,
+    force: bool = False,
+    keep_edition: Optional[Callable[[str, str, str], Optional[str]]] = None,
+) -> tuple[list[str], list[str], list[str]]:
     """Sync one set; rewrite a file only when its content changed.
+
+    ``keep_edition(doc_name, old_path, new_path)`` is called before a changed
+    file is replaced, so the copy being replaced can be kept as an earlier
+    edition (see docsync.editions).
 
     Returns ``(changed, unchanged, failed)`` filename lists. Per-document errors
     are captured (never raised) so one bad URL cannot abort the whole refresh."""
@@ -258,10 +266,22 @@ def refresh_document_set(doc_set: DocSet, force: bool = False) -> tuple[list[str
                     unchanged.append(doc.name)
                     continue
 
-                fd, tmp_path = tempfile.mkstemp(dir=doc_set.corpus_dir)
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
-                os.replace(tmp_path, dest)
+                # The document's own extension lets an edition check read it, so
+                # the temporary copy must never outlive this step (it would be
+                # indexed as a document).
+                fd, tmp_path = tempfile.mkstemp(dir=doc_set.corpus_dir, suffix=os.path.splitext(doc.name)[1])
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                    if keep_edition is not None and existing_hash is not None:
+                        try:
+                            keep_edition(doc.name, dest, tmp_path)
+                        except Exception:  # noqa: BLE001 - keeping an edition never blocks the refresh
+                            pass
+                    os.replace(tmp_path, dest)
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
                 state[doc.name] = {
                     "sha256": new_hash,
                     "etag": resp.headers.get("ETag"),

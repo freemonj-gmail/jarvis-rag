@@ -46,6 +46,7 @@ from jarvisrag.extraction.mail import mail_attachment_documents
 from jarvisrag.retrieval import build_hybrid_retriever
 from jarvisrag.iotools import Spinner, _is_port_open
 from jarvisrag.mcp.registry import load_mcp_registry
+from jarvisrag.docsync.editions import editions_dir
 from jarvisrag.docsync.sources import load_document_sources
 from jarvisrag.answer.runtime import Domain, QueryRuntime
 
@@ -527,7 +528,9 @@ def _build_domains(embed_model, llm) -> list[Domain]:
     then adds its detail only where the focused sources did not answer, instead
     of lengthening every answer its terms would match. Active whenever a set
     with match_any (or fallback_only) and a present corpus_dir exists; any
-    per-set failure is logged and skipped."""
+    per-set failure is logged and skipped. A downloaded set's earlier editions
+    (kept by docsync beside its corpus) become one more fallback-only domain,
+    linked to the domain of the current edition."""
     try:
         sets = load_document_sources()
     except Exception as exc:
@@ -540,62 +543,88 @@ def _build_domains(embed_model, llm) -> list[Domain]:
         if not (doc_set.match_any or doc_set.fallback_only) or not os.path.isdir(doc_set.corpus_dir):
             continue
         match_any = [] if doc_set.fallback_only else doc_set.match_any
-        # Persist each domain into its OWN collection + directory: isolated
-        # docstore (no BM25 leak, no collision with the main index) that reloads
-        # on later startups instead of re-embedding.
-        safe = "".join(c if c.isalnum() else "_" for c in doc_set.name)
-        domain_persist = os.path.join(PERSIST_DIR, "domains", safe)
-        domain_collection = _domain_collection_name(doc_set.name)
-        # A first mail build takes hours, so never start one as a side effect of
-        # launching; once the checkpoint exists later startups reload it warm.
-        if (doc_set.type == "mail"
-                and not os.path.exists(os.path.join(domain_persist, "owned_index.sqlite3"))
-                and os.environ.get("JARVIS_BUILD_MAIL_INDEX", "0") != "1"):
-            print(
-                f"[jarvis] Domain corpus '{doc_set.name}': not indexed yet; skipping so startup stays fast. "
-                "Re-launch once with JARVIS_BUILD_MAIL_INDEX=1 to build it (long first run, resumable)."
-            )
-            continue
-        try:
-            docs = _load_corpus_documents(doc_set.corpus_dir)
-            if doc_set.type == "mail" and docs:
-                # Attachment text is searched as part of its email.
-                with Spinner("Reading mail attachments"):
-                    docs.extend(mail_attachment_documents(
-                        docs, os.path.join(domain_persist, "attachment_inventory.json"),
-                        file_extractor, EXTRACTION_CACHE_DIR, MAIL_ATTACHMENT_EXTENSIONS,
-                    ))
-        except Exception as exc:
-            # Class only: the exception text can embed the document that failed.
-            print(f"[jarvis] Domain corpus '{doc_set.name}': load failed ({type(exc).__name__}); skipping.")
-            continue
-        if not docs:
-            continue
-        domain_index = None
-        try:
-            domain_index, _sc, _rm, _bk = _build_index(
-                docs, embed_model, persist_dir=domain_persist, collection_name=domain_collection,
-                **({"owned_corpus_dir": doc_set.corpus_dir} if doc_set.type == "mail" else {}),
-            )
-        except Exception as exc:
-            print(f"[jarvis] Domain corpus '{doc_set.name}': index build failed ({type(exc).__name__}); skipping.")
-        if domain_index is None:
-            continue
-        retriever = build_hybrid_retriever(
-            domain_index, dense_top_k=top_k, bm25_top_k=top_k, fusion_top_k=top_k, llm=llm,
-            keyword_index_dir=os.path.join(domain_persist, "keyword_index"),
+        domain = _build_domain(
+            doc_set.name, doc_set.corpus_dir, doc_set.label or doc_set.name, match_any, doc_set.type,
+            embed_model, llm, top_k,
         )
-        domains.append(Domain(
-            name=doc_set.name,
-            retriever=retriever,
-            index=domain_index,
-            match_any=match_any,
-            label=doc_set.label or doc_set.name,
-            corpus_dir=os.path.abspath(doc_set.corpus_dir),
-        ))
-        routing = f"routes on {match_any}" if match_any else "consulted only when the other sources fall short"
-        print(f"[jarvis] Domain corpus '{doc_set.name}' loaded ({len(docs)} docs); {routing}.")
+        if domain is not None:
+            domains.append(domain)
+    # Earlier editions kept by docsync beside a downloaded set: their own
+    # fallback-only domain, linked to the domain holding the current edition.
+    by_name = {domain.name: domain for domain in domains}
+    for doc_set in sets:
+        folder = editions_dir(doc_set.corpus_dir)
+        if doc_set.type == "mail" or not has_files_with_extensions(folder, DOCUMENT_EXTENSIONS):
+            continue
+        label = f"{doc_set.label or doc_set.name} (earlier editions)"
+        domain = _build_domain(f"{doc_set.name}_editions", folder, label, [], "remote", embed_model, llm, top_k)
+        if domain is not None:
+            domain.earlier_editions = True
+            domain.current = by_name.get(doc_set.name)
+            domains.append(domain)
     return domains
+
+
+def _build_domain(
+    name: str, corpus_dir: str, label: str, match_any: list[str], doc_type: str, embed_model, llm, top_k: int
+) -> Domain | None:
+    """One domain corpus with its own collection and persist directory; None
+    (logged) when it cannot be loaded or indexed."""
+    # Persist each domain into its OWN collection + directory: isolated
+    # docstore (no BM25 leak, no collision with the main index) that reloads
+    # on later startups instead of re-embedding.
+    safe = "".join(c if c.isalnum() else "_" for c in name)
+    domain_persist = os.path.join(PERSIST_DIR, "domains", safe)
+    domain_collection = _domain_collection_name(name)
+    # A first mail build takes hours, so never start one as a side effect of
+    # launching; once the checkpoint exists later startups reload it warm.
+    if (doc_type == "mail"
+            and not os.path.exists(os.path.join(domain_persist, "owned_index.sqlite3"))
+            and os.environ.get("JARVIS_BUILD_MAIL_INDEX", "0") != "1"):
+        print(
+            f"[jarvis] Domain corpus '{name}': not indexed yet; skipping so startup stays fast. "
+            "Re-launch once with JARVIS_BUILD_MAIL_INDEX=1 to build it (long first run, resumable)."
+        )
+        return None
+    try:
+        docs = _load_corpus_documents(corpus_dir)
+        if doc_type == "mail" and docs:
+            # Attachment text is searched as part of its email.
+            with Spinner("Reading mail attachments"):
+                docs.extend(mail_attachment_documents(
+                    docs, os.path.join(domain_persist, "attachment_inventory.json"),
+                    file_extractor, EXTRACTION_CACHE_DIR, MAIL_ATTACHMENT_EXTENSIONS,
+                ))
+    except Exception as exc:
+        # Class only: the exception text can embed the document that failed.
+        print(f"[jarvis] Domain corpus '{name}': load failed ({type(exc).__name__}); skipping.")
+        return None
+    if not docs:
+        return None
+    domain_index = None
+    try:
+        domain_index, _sc, _rm, _bk = _build_index(
+            docs, embed_model, persist_dir=domain_persist, collection_name=domain_collection,
+            **({"owned_corpus_dir": corpus_dir} if doc_type == "mail" else {}),
+        )
+    except Exception as exc:
+        print(f"[jarvis] Domain corpus '{name}': index build failed ({type(exc).__name__}); skipping.")
+    if domain_index is None:
+        return None
+    retriever = build_hybrid_retriever(
+        domain_index, dense_top_k=top_k, bm25_top_k=top_k, fusion_top_k=top_k, llm=llm,
+        keyword_index_dir=os.path.join(domain_persist, "keyword_index"),
+    )
+    routing = f"routes on {match_any}" if match_any else "consulted only when the other sources fall short"
+    print(f"[jarvis] Domain corpus '{name}' loaded ({len(docs)} docs); {routing}.")
+    return Domain(
+        name=name,
+        retriever=retriever,
+        index=domain_index,
+        match_any=match_any,
+        label=label,
+        corpus_dir=os.path.abspath(corpus_dir),
+    )
 
 
 def build_runtime(input_dir: str) -> QueryRuntime:

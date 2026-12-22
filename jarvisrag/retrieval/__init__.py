@@ -11,7 +11,7 @@ import hashlib
 import math
 import os
 import re
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from jarvisrag.config import debug_print
 from jarvisrag.iotools import Spinner
@@ -411,7 +411,12 @@ def _retrieve_query_supported_evidence(
     user_query: str,
     retriever: object,
     home_corpus_dir: str | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[list[str], list[object]]:
+    """Evidence for ``user_query``: every search phrasing of it is retrieved and
+    the results fused. ``keep_file(file name)`` narrows the fused candidates
+    BEFORE the evidence is selected, so a filtered-out file cannot crowd a
+    wanted one out of it."""
     max_queries = 20  # fixed ceiling on query paraphrases; the generator yields far fewer
     max_evidence = _max_evidence_lines()
     all_nodes = []
@@ -437,6 +442,13 @@ def _retrieve_query_supported_evidence(
                 continue
             seen_node_ids.add(node_id)
             all_nodes.append(node)
+
+    if keep_file is not None:
+        def _file_of(node: object) -> str:
+            metadata = getattr(getattr(node, "node", node), "metadata", None) or {}
+            return os.path.basename(str(metadata.get("file_name") or metadata.get("file_path") or ""))
+
+        all_nodes = [node for node in all_nodes if keep_file(_file_of(node))]
 
     # When the user explicitly names a file (e.g. "review Resume_2026.docx"),
     # pure vector ranking can miss it if the natural-language phrasing matches

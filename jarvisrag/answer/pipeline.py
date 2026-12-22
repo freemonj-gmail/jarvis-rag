@@ -397,17 +397,24 @@ def _draft_answer(turn: Turn, runtime: QueryRuntime) -> None:
 _COMPLETENESS_RANK = {ANSWER_UNANSWERED: 0, ANSWER_PARTIAL: 1, ANSWER_COMPLETE: 2}
 
 
-def _dated_cascade_answer(cascade: dict, turn: Turn) -> dict | None:
+def _dated_cascade_answer(cascade: dict, turn: Turn, llm) -> dict | None:
     """How a cascade answer judged outdated may be used: it never displaces
     current figures. After a first answer that supplied part of what was asked
-    it is ADDED below that answer; it replaces only a first answer that
-    supplied nothing. Either way it opens with a notice of the year it is from,
-    so dated rules or figures never read as current. When it supplies no more
-    than the first answer did, the first answer stands (None)."""
+    it is ADDED below that answer; it replaces a first answer that supplied
+    nothing, or whose evidence is about something else (judged by the same
+    meaning check as the evidence topic check: an unrelated document that
+    merely shares words, such as a savings plan's "family member" list for a
+    tax-dependent question, is not part of the answer). Either way it opens
+    with a notice of the year it is from, so dated rules or figures never read
+    as current. When it supplies no more than the first answer did, the first
+    answer stands (None)."""
     primary = turn.answer_completeness if turn.review_passed else ANSWER_UNANSWERED
     if _COMPLETENESS_RANK.get(cascade["completeness"], 0) <= _COMPLETENESS_RANK.get(primary, 0):
         debug_print("[debug] Domain cascade: only a dated answer, no stronger than the first; keeping the first.")
         return None
+    if primary == ANSWER_PARTIAL and not _evidence_concerns_question(turn.effective_query, turn.evidence_lines, llm):
+        debug_print("[debug] Domain cascade: the first answer's evidence is about something else; replacing it.")
+        primary = ANSWER_UNANSWERED
     when = f"from {cascade['year']}" if cascade.get("year") else "from an earlier year"
     if primary == ANSWER_UNANSWERED:
         notice = f"Note: this answer is {when} and is dated; the current rules or amounts may differ."
@@ -453,7 +460,7 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
             turn.effective_query, unconsulted, turn.mcp_evidence, runtime.llm
         )
         if cascade and cascade.get("dated"):
-            cascade = _dated_cascade_answer(cascade, turn)
+            cascade = _dated_cascade_answer(cascade, turn, runtime.llm)
         if cascade:
             debug_print(
                 f"[debug] Domain cascade answered from {cascade['domain_names']}; adopting it."

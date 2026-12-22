@@ -5,6 +5,7 @@ attachments, and the cascade to corpora not consulted on the first pass.
 import hashlib
 import os
 import re
+from typing import Callable
 
 from jarvisrag.config import debug_print
 from jarvisrag.extraction.mail import ATTACHMENT_MAX_BYTES as _ATTACHMENT_MAX_BYTES
@@ -24,9 +25,14 @@ from jarvisrag.answer.verdicts import (
     _answer_completeness,
     _answer_is_outdated,
     _answer_period_year,
+    _question_subject,
+    _question_time,
     ANSWER_COMPLETE,
     ANSWER_UNANSWERED,
+    QUESTION_CHANGE,
+    QUESTION_NOW,
 )
+from jarvisrag.docsync.editions import current_edition, edition_name
 from jarvisrag.answer.synthesis import _answer_with_review_loop
 from jarvisrag.answer.evidence import _budget_combined_evidence, _evidence_budget
 
@@ -56,8 +62,11 @@ def _domains_for_turn(
     if keyword_matched:
         return keyword_matched, keyword_matched
     if prior_domain_names:
+        # Earlier editions answer only through the cascade, which first decides
+        # which time a question is about and searches them year by year; routed
+        # to directly, a follow-up comparing two years skipped all of that.
         prior = set(prior_domain_names)
-        return [d for d in domains if d.name in prior], []
+        return [d for d in domains if d.name in prior and not d.earlier_editions], []
     return [], []
 
 
@@ -144,7 +153,9 @@ def _domain_reference_lines(
 
 
 def _retrieve_domain_evidence(
-    query: str, domains: list[Domain] | None
+    query: str,
+    domains: list[Domain] | None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> tuple[list[str], list[str], set[str]]:
     """Retrieve evidence from the already-selected domain corpora.
 
@@ -155,7 +166,8 @@ def _retrieve_domain_evidence(
     contributes — so a sticky (prior-topic) domain that no longer applies simply
     returns nothing and the turn falls back to normal retrieval. Returns the
     evidence lines, the References they must be citeable by, and the filenames
-    those references replace."""
+    those references replace. ``keep_file`` narrows each domain's candidates to
+    the files it accepts before the evidence is selected."""
     if not domains:
         return [], [], set()
     # Domain evidence is capped at the SAME budget the retriever already applies to
@@ -170,7 +182,9 @@ def _retrieve_domain_evidence(
     nodes: list = []
     for domain in domains:
         try:
-            evidence, source_nodes = _retrieve_query_supported_evidence(query, domain.retriever)
+            evidence, source_nodes = _retrieve_query_supported_evidence(
+                query, domain.retriever, keep_file=keep_file
+            ) if keep_file else _retrieve_query_supported_evidence(query, domain.retriever)
             per_domain.append(list(evidence))
             nodes.extend(source_nodes or [])
         except Exception as exc:  # noqa: BLE001 - never let a domain lookup break a turn
@@ -386,25 +400,47 @@ def _cascade_domain_answer(
     """
     if not unconsulted_domains:
         return None
+    question_time = (
+        _question_time(query, llm) if any(d.earlier_editions for d in unconsulted_domains) else QUESTION_NOW
+    )
+    if question_time == QUESTION_NOW:
+        # Earlier editions only answer about an earlier time or a change over
+        # time; an ordinary question never pays for searching them.
+        unconsulted_domains = [d for d in unconsulted_domains if not d.earlier_editions]
+        if not unconsulted_domains:
+            return None
+    # For an earlier-time or change question the earlier editions are the
+    # sources built for it, so they are tried first: a current-only source can
+    # answer "completely" with this year's figure for a question about another.
     ordered = sorted(
         unconsulted_domains,
-        key=lambda d: _corpus_relevance(query, d.index),
+        key=lambda d: (d.earlier_editions, _corpus_relevance(query, d.index)),
         reverse=True,
     )
     first_partial = None
     best_dated = None
+    subject = _question_subject(query, llm) if question_time == QUESTION_CHANGE else ""
+    years = sorted({int(y) for y in _NAMED_YEAR_RE.findall(query or "")})
     for domain in ordered:
-        casc_evidence, casc_refs, casc_superseded = _retrieve_domain_evidence(query, [domain])
-        if not casc_evidence:
-            continue
-        casc_evidence = _with_attachment_evidence(query, casc_evidence, [domain])
-        combined = _budget_combined_evidence(
-            mcp_evidence,
-            casc_evidence,
-            [],
-            **_evidence_budget(),
-        )
-        text, passed, reason = _answer_with_review_loop(query, combined, llm)
+        if domain.earlier_editions and question_time == QUESTION_CHANGE and subject and len(years) >= 2:
+            drafted = _year_by_year_answer(query, domain, subject, years, llm)
+            if drafted is None:
+                debug_print(f"[debug] Domain cascade: '{domain.name}' answered none of the years; trying next.")
+                continue
+            text, passed, reason, combined, casc_refs, casc_superseded = drafted
+            casc_evidence = combined
+        else:
+            casc_evidence, casc_refs, casc_superseded, searched = _cascade_evidence(query, domain, question_time, llm)
+            if not casc_evidence:
+                continue
+            casc_evidence = _with_attachment_evidence(query, casc_evidence, searched)
+            combined = _budget_combined_evidence(
+                mcp_evidence,
+                casc_evidence,
+                [],
+                **_evidence_budget(),
+            )
+            text, passed, reason = _answer_with_review_loop(query, combined, llm)
         completeness = _answer_completeness(query, text, llm) if passed else ANSWER_UNANSWERED
         if completeness == ANSWER_UNANSWERED:
             debug_print(f"[debug] Domain cascade: '{domain.name}' did not answer; trying next.")
@@ -438,6 +474,143 @@ def _cascade_domain_answer(
     return first_partial or best_dated
 
 
+def _cascade_evidence(
+    query: str, domain: Domain, question_time: str, llm
+) -> tuple[list[str], list[str], set[str], list[Domain]]:
+    """The evidence one cascade attempt answers from, with its references, the
+    file names those replace, and the domains searched. The question is
+    searched in its own words, keeping only editions of the years it names."""
+    searched = _domains_searched(domain, question_time)
+    keep = _named_year_files(query, domain.current, llm) if domain.earlier_editions else None
+    evidence, refs, superseded = _retrieve_domain_evidence(query, searched, keep)
+    if evidence and len(searched) > 1:
+        evidence, refs = _with_current_edition_labels(evidence, refs, domain.current, llm)
+    return evidence, refs, superseded, searched
+
+
+_CITED_PAGE_RE = re.compile(r",?\s*page\s*(\d+)\s*$", re.IGNORECASE)
+
+
+def _cited_in(ref: str, text: str) -> bool:
+    """Whether an answer cites a reference ("Guide.pdf, page 37")."""
+    page = _CITED_PAGE_RE.search(ref)
+    name = _CITED_PAGE_RE.sub("", ref).strip()
+    return bool(name) and name in text and (page is None or f"page {page.group(1)}" in text)
+
+
+def _year_by_year_answer(
+    query: str, domain: Domain, subject: str, years: list[int], llm
+) -> tuple[str, bool, str, list[str], list[str], set[str]] | None:
+    """Answer a change between named years ONE YEAR AT A TIME, then compare.
+
+    Each year is asked as its own question ("What was <subject> in 2024?"),
+    searched in that year's edition only and answered on its own -- the lookup
+    that reliably finds the page stating a year's figure -- and the change
+    question is then answered from those per-year answers. Searched together,
+    the years' editions competed for the same evidence and the earlier year's
+    page was crowded out, so its figure was taken from another year (measured:
+    "$4,700 both years" for a limit that was $4,700, then $5,050).
+
+    Returns (answer, passed, reason, the per-year answers it was written from,
+    the references they cite, the file names those replace), or None when no
+    year could be answered."""
+    searched = [domain.current, domain] if domain.current is not None else [domain]
+    answers: list[str] = []
+    refs: list[str] = []
+    superseded: set[str] = set()
+    for year in years:
+        year_question = f"What was {subject} in {year}?"
+        lines, year_refs, year_superseded = _retrieve_domain_evidence(
+            year_question, searched, _named_year_files(str(year), domain.current, llm)
+        )
+        if not lines:
+            continue
+        if len(searched) > 1:
+            lines, year_refs = _with_current_edition_labels(lines, year_refs, domain.current, llm)
+        text, passed, _reason = _answer_with_review_loop(year_question, lines, llm)
+        if not passed or _answer_completeness(year_question, text, llm) == ANSWER_UNANSWERED:
+            debug_print(f"[debug] Domain cascade: '{domain.name}' has no answer for {year}.")
+            continue
+        answers.append(f"- {year}: {' '.join(text.split())}")
+        refs.extend(ref for ref in year_refs if ref not in refs and _cited_in(ref, text))
+        superseded |= year_superseded
+    if not answers:
+        return None
+    text, passed, reason = _answer_with_review_loop(query, answers, llm)
+    return text, passed, reason, answers, refs, superseded
+
+
 def _dated_rank(candidate: dict) -> tuple[int, bool]:
     """Newest year first (no stated year ranks last), then a complete answer."""
     return (candidate["year"] or 0, candidate["completeness"] == ANSWER_COMPLETE)
+
+
+_EDITION_LABEL_YEAR_RE = re.compile(r" \((?:(?P<tax>\d{4}) tax year)?(?:, )?(?:published (?P<pub>\d{4})(?:-\d{2})?)?\)")
+
+
+_NAMED_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _named_year_files(query: str, current: Domain | None, llm) -> Callable[[str], bool] | None:
+    """A check that keeps only files from editions of the years a question
+    names ("from 2024 to 2025" keeps the 2024 and 2025 editions). With a third
+    edition beside them, its figure was read as one of the asked years', and
+    its passages crowded the asked year's page out of the evidence. An edition
+    is of the year it covers (its tax year), else the year it was published; a
+    current-edition file is dated by its own label. Files whose edition cannot
+    be told are kept. None when the question names no year (nothing filtered)."""
+    years = {int(y) for y in _NAMED_YEAR_RE.findall(query or "")}
+    if not years:
+        return None
+    seen: dict[str, bool] = {}
+
+    def keep(file_name: str) -> bool:
+        if file_name not in seen:
+            match = _EDITION_LABEL_YEAR_RE.search(file_name)
+            year = int(match.group("tax") or match.group("pub")) if match and (match.group("tax") or match.group("pub")) else None
+            if year is None and current is not None and current.corpus_dir and os.path.isfile(
+                    os.path.join(current.corpus_dir, file_name)):
+                edition = current_edition(current.corpus_dir, file_name, llm)
+                year = edition.year if edition else None
+            seen[file_name] = year is None or year in years
+        return seen[file_name]
+
+    return keep
+
+
+def _domains_searched(domain: Domain, question_time: str) -> list[Domain]:
+    """The domains one cascade attempt searches. Earlier editions are searched
+    ALONE for a question about one earlier time (with the current edition beside
+    them, this year's undated wording outranked the earlier year's own page and
+    was read as that year's figure), and TOGETHER with the current edition for a
+    question about a change, which needs both."""
+    if domain.earlier_editions and domain.current is not None and question_time == QUESTION_CHANGE:
+        return [domain.current, domain]
+    return [domain]
+
+
+def _with_current_edition_labels(
+    evidence_lines: list[str], refs: list[str], current: Domain | None, llm
+) -> tuple[list[str], list[str]]:
+    """Name the current edition's passages for when it was published, the way
+    earlier editions are named, so evidence pooled from both says which year
+    each passage is from: "Guide.pdf, page 36" becomes "Guide (2025 tax year,
+    published 2026-01).pdf, page 36". Unchanged when no date can be read."""
+    if current is None or not current.corpus_dir:
+        return evidence_lines, refs
+    names: dict[str, str] = {}
+    for line in list(evidence_lines) + [f"- {ref}: " for ref in refs]:
+        match = _DOMAIN_EVIDENCE_LABEL_RE.match(line)
+        name = _EVIDENCE_PAGE_SUFFIX_RE.sub("", match.group(1)).strip() if match else ""
+        if not name or name in names or not os.path.isfile(os.path.join(current.corpus_dir, name)):
+            continue
+        edition = current_edition(current.corpus_dir, name, llm)
+        names[name] = edition_name(name, edition) if edition else name
+
+    def relabel(text: str) -> str:
+        for name, labelled in names.items():
+            if labelled != name and (text.startswith(f"- {name}") or text.startswith(name)):
+                return text.replace(name, labelled, 1)
+        return text
+
+    return [relabel(line) for line in evidence_lines], [relabel(ref) for ref in refs]

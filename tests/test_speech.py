@@ -86,6 +86,18 @@ class SpeechContextTests(unittest.TestCase):
         self.assertEqual(_strip_citations_for_display(tag), tag)
         self.assertEqual(_extract_source_references("See report [final].pdf."), ["[final].pdf"])
 
+    def test_a_citation_whose_file_name_holds_parentheses_is_removed_whole(self):
+        from jarvisrag.answer.display import _strip_citations_for_display
+        from jarvisrag.speech import _spoken_response_text
+
+        answer = ("The limit rose from $5,050 in 2024 (Guide (2024 tax year, published 2025-01).pdf, page 37) "
+                  "to $5,200 in 2025 (Guide (2025 tax year, published 2026-01).pdf, page 36).")
+        expected = "The limit rose from $5,050 in 2024 to $5,200 in 2025."
+        self.assertEqual(_strip_citations_for_display(answer), expected)
+        self.assertEqual(_spoken_response_text(answer), expected)
+        self.assertEqual(_strip_citations_for_display("Pay is $40 an hour (Resume (1).pdf, page 2)."),
+                         "Pay is $40 an hour.")
+
     def test_a_source_name_with_spaces_or_quotes_is_replaced_whole(self):
         from jarvisrag.answer.display import _format_response_for_display
         from jarvisrag.speech import _spoken_response_text

@@ -416,6 +416,83 @@ def _answer_is_outdated(user_query: str, response_text: str, sources: list[str],
     return False
 
 
+_QUESTION_TIME_PROMPT = (
+    "You decide which time a question asks about.\n"
+    "CHANGE - it asks how something changed over time or compares two times: what changed, how it differs "
+    "from before, an increase or decrease from one year to another.\n"
+    "EARLIER - it asks about one specific time before now: a past year, date or period (\"in 2023\", \"last "
+    "year\", \"before the change\"), or an earlier version or edition of something.\n"
+    "NOW - it asks about the present, about the future, or names no time.\n"
+    "If the question contains earlier turns followed by a latest message, judge the latest message.\n"
+    "Reply with exactly one word: CHANGE, EARLIER or NOW.\n\n"
+    "Question: {question}\n\n"
+    "Verdict:"
+)
+
+
+QUESTION_NOW = "now"
+
+
+QUESTION_EARLIER = "earlier"
+
+
+QUESTION_CHANGE = "change"
+
+
+def _question_time(user_query: str, llm_client: Any) -> str:
+    """Which time a question asks about, judged by meaning: QUESTION_EARLIER
+    ("What was the limit in 2023?"), QUESTION_CHANGE ("What changed from last
+    year?") or QUESTION_NOW. Only an earlier-time or change question consults
+    earlier editions of a document, so an ordinary question never pays for
+    searching them. Without a verdict, QUESTION_NOW (earlier editions are not
+    consulted, as before they were kept)."""
+    if llm_client is None or not (user_query or "").strip():
+        return QUESTION_NOW
+    prompt = _QUESTION_TIME_PROMPT.format(question=_question_for_judging(user_query))
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Question time check failed ({type(exc).__name__}); not consulting earlier editions.")
+        return QUESTION_NOW
+    for word, label in (("CHANGE", QUESTION_CHANGE), ("EARLIER", QUESTION_EARLIER), ("NOW", QUESTION_NOW)):
+        if verdict.startswith(word):
+            return label
+    debug_print(f"[debug] Unrecognized question time verdict: {verdict[:60]}; not consulting earlier editions.")
+    return QUESTION_NOW
+
+
+_QUESTION_SUBJECT_PROMPT = (
+    "Restate what this question asks about as a short phrase, leaving out every date, year and period and any "
+    "comparison or change (for \"How did the standard mileage rate change from 2024 to 2025?\" reply \"the "
+    "standard mileage rate\"). Reply with the phrase only.\n\n"
+    "Question: {question}\n\n"
+    "Phrase:"
+)
+
+
+_QUESTION_SUBJECT_MAX_CHARS = 120
+
+
+def _question_subject(user_query: str, llm_client: Any) -> str:
+    """What a question about a change over time asks about, without its dates or
+    change wording ("the gross income limit for a qualifying relative"), so
+    each named year can be searched on its own ("... in 2024"). In its own
+    words a change question ranks a document's "what's new" and "tax law
+    changes" pages above the page that states the figure. Empty when no phrase
+    can be had, so the question is searched in its own words, as before."""
+    if llm_client is None or not (user_query or "").strip():
+        return ""
+    prompt = _QUESTION_SUBJECT_PROMPT.format(question=_question_for_judging(user_query))
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        phrase = " ".join((response.message.content or "").split()).strip(" \"'.")
+    except Exception as exc:
+        debug_print(f"[debug] Question subject failed ({type(exc).__name__}); searching the question only.")
+        return ""
+    return phrase if 0 < len(phrase) <= _QUESTION_SUBJECT_MAX_CHARS else ""
+
+
 _ANSWER_YEAR_PROMPT = (
     "Today is {today}. An answer was written from the passages below, and it gives rules or figures as they stood "
     "at an earlier time.\n"

@@ -109,6 +109,42 @@ re-downloading unchanged files entirely; a small state sidecar tracks those
 validators. Because a rewrite happens only on real change, the domain index's
 delta-sync then re-embeds just the documents that moved.
 
+**Previous editions.** Publishers replace yearly documents at the same address
+(IRS Publication 17 each January), so a refresh would otherwise lose last year's
+edition. When a refresh brings a copy for a *later year*, the copy it replaces is
+kept in a folder beside the set, `<corpus_dir>_editions`, named for when it was
+published — `TSP_BK25_Distributions (published 2026-09).pdf`, or for a document
+that covers a tax year, `IRS_Pub_17_Your_Federal_Income_Tax (2025 tax year,
+published 2026-01).pdf`. The dates are read by the model from what the document
+prints (title, cover, or a revision stamp such as "(9/2026)" on the back page) and
+count only when written there; with no printed publication date, the PDF's own
+modified (else created) date is used, and a copy with no date at all is not kept
+(the refresh prints a note). One copy is kept per year — the tax year when there
+is one, else the publication year — so a same-year revision just replaces the
+current file; the newest three years are kept.
+
+Earlier editions are never part of the set's own index, so they cannot change
+current answers. Jarvis loads each set's editions folder as one more fallback-only
+domain. One short model verdict sorts each question that reaches the fallback:
+about now (earlier editions are not searched), about one earlier time ("What was
+the limit in 2024?": the earlier editions are searched alone, keeping only
+editions of the years the question names), or about a change ("How did the limit
+change from 2024 to 2025?"). A change between named years is answered one year at
+a time — each year asked on its own in that year's edition, then the years'
+answers compared — because the years' editions searched together crowded each
+other's pages out. A change that names no year is searched in the current and
+earlier editions together, with the current edition's passages labelled by year.
+A follow-up is never routed straight to earlier editions; it goes through the
+same verdict.
+
+To add an earlier edition yourself — one the publisher still hosts, or a copy
+restored from a backup — name the set, the document and the file or URL; it is
+refused unless it is for an earlier year than the current copy:
+
+```bash
+make docs-refresh ARGS='--add-edition taxguide IRS_Pub_17_Your_Federal_Income_Tax.pdf https://www.irs.gov/pub/irs-prior/p17--2024.pdf'
+```
+
 ### Full Disk Access: keep it with you, not with any AI
 
 Full Disk Access lets a program read everything on your Mac: mail, messages,
