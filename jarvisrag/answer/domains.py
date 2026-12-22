@@ -24,6 +24,7 @@ from jarvisrag.answer.runtime import Domain
 from jarvisrag.answer.verdicts import (
     _answer_completeness,
     _answer_is_outdated,
+    _answer_means_question,
     _answer_period_year,
     _question_subject,
     _question_time,
@@ -444,6 +445,12 @@ def _cascade_domain_answer(
         completeness = _answer_completeness(query, text, llm) if passed else ANSWER_UNANSWERED
         if completeness == ANSWER_UNANSWERED:
             debug_print(f"[debug] Domain cascade: '{domain.name}' did not answer; trying next.")
+            continue
+        if not _answer_means_question(query, text, llm):
+            # A source found because it shares the question's words can be about
+            # another meaning of them; its answer still supplies "who" or "how
+            # much", so completeness alone would adopt it, ahead of the right one.
+            debug_print(f"[debug] Domain cascade: '{domain.name}' answered about something else; trying next.")
             continue
         result = {
             "response_text": text,

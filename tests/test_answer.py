@@ -1051,6 +1051,28 @@ class DomainCascadeTests(unittest.TestCase):
                 self.assertFalse(_named_year_files("How did it change from 2022 to 2023?", current, Mock())("Guide.pdf"))
         self.assertIsNone(_named_year_files("What changed since the last edition?", None, Mock()))
 
+    def test_an_answer_about_another_meaning_of_the_words_is_not_adopted(self):
+        # A source found because it shares the question's words ("dependents" in a
+        # health plan, for a question about tax dependents) can answer "who" in full;
+        # it must not win over the dated answer that is about what was asked.
+        import jarvisrag.answer.pipeline as ans
+
+        def answer(query, evidence, llm):
+            if any("mail" in line for line in evidence):
+                return ("Eligible dependents are your spouse and domestic partner.", True, "ok")
+            return ("A qualifying relative must meet four tests.", True, "ok")
+
+        with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
+        ), _patch_answer("_corpus_relevance", side_effect=lambda q, index: 1.0 if index == "mail-index" else 0.5
+        ), _patch_answer("_answer_with_review_loop", side_effect=answer
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
+        ), _patch_answer("_answer_is_outdated", side_effect=lambda q, text, sources, llm: "four tests" in text
+        ), _patch_answer("_answer_period_year", return_value=2025
+        ), _patch_answer("_answer_means_question", side_effect=lambda q, text, llm: "four tests" in text):
+            out = ans._cascade_domain_answer("Who can I claim as a qualifying relative dependent?",
+                                             self._two_domains(), [], llm=Mock())
+        self.assertEqual((out["domain_names"], out["dated"], out["year"]), (["reference"], True, 2025))
+
     @staticmethod
     def _two_domains():
         return [

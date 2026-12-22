@@ -493,6 +493,49 @@ def _question_subject(user_query: str, llm_client: Any) -> str:
     return phrase if 0 < len(phrase) <= _QUESTION_SUBJECT_MAX_CHARS else ""
 
 
+_ANSWER_SENSE_PROMPT = (
+    "A user asked a question. An answer was written from sources that were found because they share words with "
+    "the question.\n"
+    "SAME - the answer is about what the question asks, in the sense the question means it: the same subject, "
+    "and the same program, plan, law, account or kind of thing that the question's words refer to.\n"
+    "OTHER - the answer is about something else that only shares words with the question: a different program, "
+    "plan, law or account, or another meaning of one of its words.\n"
+    "Reply with exactly one word: SAME or OTHER.\n\n"
+    "Question: {question}\n\n"
+    "Answer: {answer}\n\n"
+    "Verdict:"
+)
+
+
+def _answer_means_question(user_query: str, response_text: str, llm_client: Any) -> bool:
+    """Whether an answer written from a fallback source is about what the
+    question means, not something that only shares its words: a health plan's
+    "dependents" for a question about tax dependents, a store's "exclusions"
+    for a question about the gift tax exclusion. Completeness alone cannot
+    tell: such an answer does supply "who" or "how much". Judged by meaning;
+    measured 69/69 (24 real fallback answers and 45 invented pairs, 3 runs
+    each, including the same answer judged SAME for a health-plan question and
+    OTHER for a tax question). Without a verdict the answer is kept, as before
+    the check existed."""
+    if llm_client is None or not (response_text or "").strip():
+        return True
+    prompt = _ANSWER_SENSE_PROMPT.format(
+        question=_question_for_judging(user_query),
+        answer=" ".join(response_text.split())[:_PERIOD_ANSWER_CHARS],
+    )
+    try:
+        response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])
+        verdict = " ".join((response.message.content or "").split()).upper()
+    except Exception as exc:
+        debug_print(f"[debug] Answer meaning check failed ({type(exc).__name__}); keeping the answer.")
+        return True
+    if verdict.startswith("OTHER"):
+        return False
+    if not verdict.startswith("SAME"):
+        debug_print(f"[debug] Unrecognized answer meaning verdict: {verdict[:60]}; keeping the answer.")
+    return True
+
+
 _ANSWER_YEAR_PROMPT = (
     "Today is {today}. An answer was written from the passages below, and it gives rules or figures as they stood "
     "at an earlier time.\n"

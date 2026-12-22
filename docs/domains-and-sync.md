@@ -26,7 +26,10 @@ How it works:
   everything the question asked for (judged by the model on meaning, however the
   answer words it), each unconsulted domain is tried on its own (most relevant
   first). A domain that answers fully wins; otherwise the first one that answers
-  at least part of the question is kept. A fallback answer that gives rules, rates,
+  at least part of the question is kept. An answer about something else that only
+  shares the question's words — a health plan's "dependents" for a question about
+  tax dependents, a store's "exclusions" for the gift tax exclusion — is never
+  adopted, however complete; one short model verdict judges this by meaning. A fallback answer that gives rules, rates,
   prices or limits as they stood before the time the question asks about (now, when
   it names no time) — an old email about a since-changed benefit — is used only as
   a last resort, when no current answer supplies anything, and never displaces
