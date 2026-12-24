@@ -46,5 +46,6 @@ uv run python Jarvis.py /path/to/your/documents
 | [Configuration](docs/configuration.md) | Every environment variable (setting), grouped by purpose: storage, retrieval, OCR, voice, external data, performance, debugging |
 | [External data (MCP)](docs/mcp.md) | Live sources such as current U.S. tax law and federal regulations: how they are chosen, sign-in, protection against untrusted content, what leaves your machine |
 | [Domain corpora and docsync](docs/domains-and-sync.md) | Subject corpora such as federal benefits handbooks and your email, refreshing web and mail sources, Full Disk Access |
+| [Choosing the language model](docs/model-selection.md) | Why Jarvis uses its current answer model, how candidate models are tested against it, each round's results, and which models are queued for testing |
 | [Tests and evaluation](docs/testing.md) | The fast test suite, evaluation harnesses, the regression gate that checks changes before release |
 | [Source layout](docs/layout.md) | What lives where in the repository: which folder and file holds each part |
