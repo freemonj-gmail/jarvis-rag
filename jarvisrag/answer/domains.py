@@ -397,7 +397,9 @@ def _cascade_domain_answer(
 
     Returns a dict (response_text, review_reason, evidence_lines, refs,
     superseded, domain_names, completeness, dated, year) on a supported answer
-    that supplies at least part of what was asked; otherwise None.
+    that supplies at least part of what was asked; otherwise None. When the
+    only such answer was judged to be about something else, the first of those
+    is returned marked ``closest_match`` for the caller to offer as such.
     """
     if not unconsulted_domains:
         return None
@@ -420,6 +422,7 @@ def _cascade_domain_answer(
     )
     first_partial = None
     best_dated = None
+    closest = None
     subject = _question_subject(query, llm) if question_time == QUESTION_CHANGE else ""
     years = sorted({int(y) for y in _NAMED_YEAR_RE.findall(query or "")})
     for domain in ordered:
@@ -446,12 +449,6 @@ def _cascade_domain_answer(
         if completeness == ANSWER_UNANSWERED:
             debug_print(f"[debug] Domain cascade: '{domain.name}' did not answer; trying next.")
             continue
-        if not _answer_means_question(query, text, llm):
-            # A source found because it shares the question's words can be about
-            # another meaning of them; its answer still supplies "who" or "how
-            # much", so completeness alone would adopt it, ahead of the right one.
-            debug_print(f"[debug] Domain cascade: '{domain.name}' answered about something else; trying next.")
-            continue
         result = {
             "response_text": text,
             "review_reason": reason,
@@ -463,6 +460,17 @@ def _cascade_domain_answer(
             "dated": False,
             "year": None,
         }
+        if not _answer_means_question(query, text, llm):
+            # A source found because it shares the question's words can be about
+            # another meaning of them; its answer still supplies "who" or "how
+            # much", so completeness alone would adopt it, ahead of the right one.
+            # The first such answer is kept as a closest match, offered only
+            # when nothing else answers (a casual name for an item can be judged
+            # a different item: "wall adapter" for a "Wall Connector").
+            debug_print(f"[debug] Domain cascade: '{domain.name}' answered about something else; trying next.")
+            if closest is None:
+                closest = {**result, "closest_match": True}
+            continue
         if _answer_is_outdated(query, text, casc_refs, llm):
             # A source consulted only because the first answer fell short can hold
             # rules or figures from an earlier time (an old email about a since
@@ -478,7 +486,7 @@ def _cascade_domain_answer(
         if first_partial is None:
             first_partial = result
         debug_print(f"[debug] Domain cascade: '{domain.name}' answered in part; trying next.")
-    return first_partial or best_dated
+    return first_partial or best_dated or closest
 
 
 def _cascade_evidence(

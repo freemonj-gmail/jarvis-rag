@@ -40,6 +40,9 @@ class Turn:
     answer_was_dismissive: bool = False
     answer_completeness: str = ""
     evidence_off_topic: bool = False
+    # The answer is a closest match offered as such (it may concern a different
+    # item); it already tells the user how to steer, so no question is appended.
+    offered_closest_match: bool = False
     # Set only when this turn ENDS by asking the user for a missing detail. The
     # next turn reads it to (a) link the reply back to this question no matter how
     # tersely it is phrased, and (b) refuse to ask a second time.

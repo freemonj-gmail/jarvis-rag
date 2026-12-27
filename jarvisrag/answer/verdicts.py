@@ -14,6 +14,7 @@ from llama_index.core.base.llms.types import ChatMessage, MessageRole
 
 from jarvisrag.config import debug_print
 from jarvisrag.iotools import Spinner
+from jarvisrag.speech.citations import _strip_inline_citations
 from jarvisrag.text.query import _looks_like_follow_up, _structural_follow_up
 
 
@@ -519,9 +520,12 @@ def _answer_means_question(user_query: str, response_text: str, llm_client: Any)
     the check existed."""
     if llm_client is None or not (response_text or "").strip():
         return True
+    # Judge what the answer says, not its source labels: a run of opaque file
+    # names (mail message ids) after a correct answer was enough for an OTHER
+    # verdict, and stripping them changed no other measured verdict.
     prompt = _ANSWER_SENSE_PROMPT.format(
         question=_question_for_judging(user_query),
-        answer=" ".join(response_text.split())[:_PERIOD_ANSWER_CHARS],
+        answer=" ".join(_strip_inline_citations(response_text).split())[:_PERIOD_ANSWER_CHARS],
     )
     try:
         response = llm_client.chat([ChatMessage(role=MessageRole.USER, content=prompt)])

@@ -22,9 +22,10 @@ _CITATION_FILE_EXT = (
 
 
 # Label on each evidence line holding a result Jarvis computed
-# (jarvisrag/answer/calculations.py). The model cites it like a source,
-# "(Calculated by Jarvis)", but it names no document, so it is dropped with the
-# other inline citations.
+# (jarvisrag/answer/calculations.py). The model cites it like a source, bare,
+# "(Calculated by Jarvis)", or with the line's description, "(Calculated by
+# Jarvis: percentage increase from 2024 to 2025)"; it names no document, so it
+# is dropped with the other inline citations.
 CALCULATED_LABEL = "Calculated by Jarvis"
 
 
@@ -37,7 +38,7 @@ _INLINE_CITATION_RE = re.compile(
     r"(?:[^()\n]|\([^()\n]*\))*?\)"
     # The same citation in square brackets ("[report.pdf, page 3]").
     r"|\[[^\[\]\n]*?(?:\.(?:" + _CITATION_FILE_EXT + r")\b|\bpages?\s*\d+|\bpp?\.\s*\d+)[^\[\]\n]*?\]"
-    r"|[\(\[]\s*" + re.escape(CALCULATED_LABEL) + r"\s*[\)\]]"
+    r"|[\(\[]\s*" + re.escape(CALCULATED_LABEL) + r"(?:\s*[:;,\-][^()\[\]\n]*)?\s*[\)\]]"
     r")",
     re.IGNORECASE,
 )

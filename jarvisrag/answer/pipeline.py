@@ -431,6 +431,24 @@ def _dated_cascade_answer(cascade: dict, turn: Turn, llm) -> dict | None:
     }
 
 
+def _closest_match_answer(cascade: dict, turn: Turn) -> dict | None:
+    """How a cascade answer judged to be about something else may be used: only
+    when the first answer supplied nothing, and never as a confirmed answer. It
+    opens with a notice that it is the closest match and may concern a
+    different item, and closes by inviting more detail if another item was
+    meant, so a casual name for an item ("wall adapter" for a "Wall Connector")
+    still finds the record while a different item is never presented as the
+    answer. It asks no question: the match is already shown, and a reply to a
+    question would be read as a clarification, which searches no other source."""
+    primary = turn.answer_completeness if turn.review_passed else ANSWER_UNANSWERED
+    if primary != ANSWER_UNANSWERED:
+        debug_print("[debug] Domain cascade: only a closest match; the first answer supplied part, keeping it.")
+        return None
+    notice = "I found no exact match for what you asked. The closest match I found may be about a different item:"
+    steer = "If you meant something else, tell me more about it."
+    return {**cascade, "response_text": f"{notice}\n\n{cascade['response_text']}\n\n{steer}"}
+
+
 def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     """Failure-triggered domain cascade (G1): the primary answer (home/main +
     any keyword-routed domain) did not fully answer -- either it failed
@@ -461,6 +479,8 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
         )
         if cascade and cascade.get("dated"):
             cascade = _dated_cascade_answer(cascade, turn, runtime.llm)
+        if cascade and cascade.get("closest_match"):
+            cascade = _closest_match_answer(cascade, turn)
         if cascade:
             debug_print(
                 f"[debug] Domain cascade answered from {cascade['domain_names']}; adopting it."
@@ -475,6 +495,7 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
             turn.answer_completeness = cascade["completeness"]
             turn.routed_domain_names = turn.routed_domain_names + cascade["domain_names"]
             turn.answer_was_dismissive = False
+            turn.offered_closest_match = bool(cascade.get("closest_match"))
 
 
 def _check_evidence_topic(turn: Turn, runtime: QueryRuntime) -> None:
@@ -580,6 +601,7 @@ def _clarify_hedged_answer(turn: Turn, runtime: QueryRuntime) -> None:
     debug_print("[debug] Returning reviewed answer.")
     if (
         not turn.prior_awaited_clarification
+        and not turn.offered_closest_match
         and len(turn.evidence_lines) >= _HEDGE_MIN_EVIDENCE_LINES
         and (
             turn.answer_completeness

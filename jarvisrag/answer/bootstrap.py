@@ -319,13 +319,6 @@ def _build_index(all_docs: list, embed_model, persist_dir=None, collection_name=
     milvus_port = os.environ.get("MILVUS_PORT", "19530")
     milvus_collection = collection_name or os.environ.get("MILVUS_COLLECTION", "jarvis_context")
 
-    if filtered_doc_count and vector_backend != "memory" and not rebuild_index:
-        print(
-            "Warning: low-information chunks were filtered from the current extraction, "
-            "but an existing index may still contain old vectors. Jarvis will rebuild automatically "
-            "when the index manifest is missing or stale; set JARVIS_REBUILD_INDEX=1 to force a rebuild."
-        )
-
     active_vector_backend = "memory" if vector_backend == "memory" else "local"
     doc_index = None
     storage_context = None

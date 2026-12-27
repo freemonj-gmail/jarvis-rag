@@ -133,6 +133,19 @@ class SpeechContextTests(unittest.TestCase):
         self.assertEqual(printed.split("\n\nReferences:")[0], expected)
         self.assertNotIn("Calculated by Jarvis", printed)
 
+        # The model may copy the whole evidence label, description included.
+        answer = (
+            "It rose approximately 10.05 percent from 2024 to 2025 (Calculated by Jarvis: percentage increase "
+            "from 2024 to 2025) and approximately 8.27 percent from 2025 to 2026 (Calculated by Jarvis; change "
+            "from 2025 to 2026)."
+        )
+        expected = "It rose approximately 10.05 percent from 2024 to 2025 and approximately 8.27 percent from 2025 to 2026."
+        self.assertEqual(_spoken_response_text(answer, []), expected)
+        printed = _format_response_for_display(answer, None, [])
+        self.assertNotIn("Calculated by Jarvis", printed)
+        self.assertIn("10.05 percent", printed)
+        self.assertIn("8.27 percent", printed)
+
     def test_a_source_page_is_listed_once_in_the_references(self):
         from jarvisrag.answer.display import _ensure_reference_lines
 

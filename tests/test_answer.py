@@ -1073,6 +1073,33 @@ class DomainCascadeTests(unittest.TestCase):
                                              self._two_domains(), [], llm=Mock())
         self.assertEqual((out["domain_names"], out["dated"], out["year"]), (["reference"], True, 2025))
 
+    def test_an_answer_about_something_else_is_offered_only_as_a_closest_match(self):
+        # When every source's answer is judged to be about something else, the
+        # first is offered as a closest match with a notice and a question; a
+        # first answer that supplied part of what was asked is kept instead.
+        import jarvisrag.answer.pipeline as ans
+
+        with _patch_answer("_retrieve_domain_evidence", side_effect=self._per_domain_evidence
+        ), _patch_answer("_corpus_relevance", side_effect=lambda q, index: 1.0 if index == "mail-index" else 0.5
+        ), _patch_answer("_answer_with_review_loop", return_value=("The return number for the desk lamp is RA-1042.", True, "ok")
+        ), _patch_answer("_answer_completeness", return_value=ans.ANSWER_COMPLETE
+        ), _patch_answer("_answer_is_outdated", return_value=False
+        ), _patch_answer("_answer_means_question", return_value=False):
+            out = ans._cascade_domain_answer("What is the return number for my reading light?",
+                                             self._two_domains(), [], llm=Mock())
+        self.assertTrue(out["closest_match"])
+        self.assertEqual(out["domain_names"], ["mail"])
+
+        turn = Mock(review_passed=False, answer_completeness="")
+        offered = ans._closest_match_answer(out, turn)["response_text"]
+        self.assertTrue(offered.startswith("I found no exact match for what you asked."))
+        self.assertIn("RA-1042", offered)
+        self.assertTrue(offered.rstrip().endswith("If you meant something else, tell me more about it."))
+        self.assertNotIn("?", offered)
+
+        turn = Mock(review_passed=True, answer_completeness=ans.ANSWER_PARTIAL)
+        self.assertIsNone(ans._closest_match_answer(out, turn))
+
     @staticmethod
     def _two_domains():
         return [
@@ -1233,6 +1260,16 @@ class AnswerCompletenessTests(unittest.TestCase):
         self.assertEqual(self._verdict("PARTIAL")[0], ANSWER_PARTIAL)
         self.assertEqual(self._verdict(" answered.\n")[0], ANSWER_COMPLETE)
 
+    def test_meaning_check_judges_the_answer_without_its_source_labels(self):
+        from jarvisrag.answer.verdicts import _answer_means_question
+        llm = self._VerdictLLM("SAME")
+        answer = "The return authorization for the desk lamp is RA-1042 (9f3c1a7e2b.emlx, receipt_2031.pdf, page 2)."
+        self.assertTrue(_answer_means_question("What is the return number for my lamp?", answer, llm))
+        judged = llm.prompts[0]
+        self.assertIn("The return authorization for the desk lamp is RA-1042.", judged)
+        self.assertNotIn(".emlx", judged)
+        self.assertNotIn("receipt_2031.pdf", judged)
+
     def test_a_follow_up_is_judged_on_its_latest_message(self):
         from jarvisrag.answer.verdicts import _answer_completeness
         llm = self._VerdictLLM("ANSWERED")
@@ -1296,7 +1333,7 @@ class CascadeTriggerTests(unittest.TestCase):
         "so the tracking number for the return isn't something I can see here."
     )
 
-    def _run(self, completeness, cascade_result=None):
+    def _run(self, completeness, cascade_result=None, clarifying=""):
         import jarvisrag.answer.pipeline as ans
         runtime = ans.QueryRuntime(
             all_docs=[],
@@ -1309,10 +1346,30 @@ class CascadeTriggerTests(unittest.TestCase):
         with _patch_answer("_retrieve_query_supported_evidence", return_value=(list(self._EVIDENCE), [])
         ), _patch_answer("fetch_mcp_evidence", return_value=[]), _patch_answer("_answer_with_review_loop", return_value=(self._PRIMARY, True, "ok")
         ), _patch_answer("_answer_completeness", judge), _patch_answer("_cascade_domain_answer", cascade
-        ), _patch_answer("_clarifying_question_from_evidence", return_value=""
+        ), _patch_answer("_clarifying_question_from_evidence", return_value=clarifying
         ), contextlib.redirect_stdout(io.StringIO()):
             turn = ans.handle_query("What is the tracking number for the lamp return?", runtime)
         return turn, cascade, judge
+
+    def test_a_closest_match_gets_no_appended_question_and_awaits_nothing(self):
+        import jarvisrag.answer.pipeline as ans
+        from jarvisrag.answer import verdicts as answer_verdicts
+        closest = {
+            "response_text": "The return tracking number for the reading light is ZX-1.",
+            "review_reason": "ok",
+            "evidence_lines": ["- mail.emlx: tracking ZX-1 (mail.emlx)"] * 4,
+            "refs": ["mail.emlx"],
+            "superseded": set(),
+            "domain_names": ["mail"],
+            "completeness": answer_verdicts.ANSWER_PARTIAL,
+            "dated": False,
+            "year": None,
+            "closest_match": True,
+        }
+        turn, _cascade, _judge = self._run(answer_verdicts.ANSWER_UNANSWERED, closest, clarifying="Which lamp?")
+        self.assertTrue(turn["response_text"].startswith("I found no exact match for what you asked."))
+        self.assertNotIn("One thing would let me answer this precisely", turn["response_text"])
+        self.assertFalse(turn["awaiting_clarification"])
 
     def test_paraphrased_partial_answer_cascades_and_adopts(self):
         import jarvisrag.answer.pipeline as ans
