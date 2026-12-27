@@ -40,6 +40,11 @@ class Turn:
     answer_was_dismissive: bool = False
     answer_completeness: str = ""
     evidence_off_topic: bool = False
+    # The first answer drew on a routed domain AND the main index together. A
+    # same-item document in the main index (a purchase receipt beside a return
+    # email) can frame the domain's answer wrongly, so a short answer retries
+    # that domain on its own in the cascade.
+    domain_mixed_with_main: bool = False
     # The answer is a closest match offered as such (it may concern a different
     # item); it already tells the user how to steer, so no question is appended.
     offered_closest_match: bool = False

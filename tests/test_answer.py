@@ -1371,6 +1371,37 @@ class CascadeTriggerTests(unittest.TestCase):
         self.assertNotIn("One thing would let me answer this precisely", turn["response_text"])
         self.assertFalse(turn["awaiting_clarification"])
 
+    def test_a_routed_domain_mixed_with_the_main_index_is_retried_on_its_own(self):
+        # A question routed to a domain is answered from that domain AND the main
+        # index; when that answer falls short, the domain is tried again alone.
+        import jarvisrag.answer.pipeline as ans
+        from jarvisrag.answer import verdicts as answer_verdicts
+
+        def run(domain_lines):
+            runtime = ans.QueryRuntime(
+                all_docs=[], llm=Mock(), doc_retriever=object(),
+                domains=[Domain(name="mail", retriever=object(), match_any=["email"])],
+            )
+            cascade = Mock(return_value=None)
+            with _patch_answer("_retrieve_query_supported_evidence", return_value=(list(self._EVIDENCE), [])
+            ), _patch_answer("_retrieve_domain_evidence", return_value=(list(domain_lines), [], set())
+            ), _patch_answer("_with_attachment_evidence", side_effect=lambda q, lines, d: lines
+            ), _patch_answer("fetch_mcp_evidence", return_value=[]
+            ), _patch_answer("_answer_with_review_loop", return_value=(self._PRIMARY, True, "ok")
+            ), _patch_answer("_answer_completeness", return_value=answer_verdicts.ANSWER_PARTIAL
+            ), _patch_answer("_cascade_domain_answer", cascade
+            ), _patch_answer("_clarifying_question_from_evidence", return_value=""
+            ), contextlib.redirect_stdout(io.StringIO()):
+                ans.handle_query("What is the tracking number in the email about the lamp return?", runtime)
+            return cascade
+
+        cascade = run(["- mail.emlx: Return label for the lamp, tracking ZX-1 (mail.emlx)"])
+        cascade.assert_called_once()
+        self.assertEqual([d.name for d in cascade.call_args.args[1]], ["mail"])
+        # Answered from the domain alone in the first place: nothing to retry.
+        with _patch_answer("_budget_combined_evidence", side_effect=lambda mcp, dom, main, **kw: list(dom)):
+            self.assertFalse(run(["- mail.emlx: Return label for the lamp, tracking ZX-1 (mail.emlx)"]).called)
+
     def test_paraphrased_partial_answer_cascades_and_adopts(self):
         import jarvisrag.answer.pipeline as ans
         from jarvisrag.answer import verdicts as answer_verdicts

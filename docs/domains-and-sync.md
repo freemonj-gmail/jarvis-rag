@@ -26,7 +26,11 @@ How it works:
   everything the question asked for (judged by the model on meaning, however the
   answer words it), each unconsulted domain is tried on its own (most relevant
   first). A domain that answers fully wins; otherwise the first one that answers
-  at least part of the question is kept. An answer about something else that only
+  at least part of the question is kept. A domain that was consulted together with
+  your own documents (routed by a keyword, or kept for a follow-up) is tried again
+  on its own when that first answer falls short: a document about the same item
+  (a purchase receipt beside a return email) can frame the mixed answer wrongly.
+  An answer about something else that only
   shares the question's words — a health plan's "dependents" for a question about
   tax dependents, a store's "exclusions" for the gift tax exclusion — is never
   adopted as the answer, however complete; one short model verdict judges this by

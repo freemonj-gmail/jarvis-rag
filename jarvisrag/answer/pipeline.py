@@ -330,6 +330,10 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
         main_evidence,
         **_evidence_budget(),
     )
+    tiered = set(turn.mcp_evidence) | set(turn.domain_evidence)
+    turn.domain_mixed_with_main = bool(turn.domain_evidence) and any(
+        line not in tiered for line in turn.evidence_lines
+    )
     debug_print(f"[debug] Retrieved source chunks: {len(source_nodes)}")
     debug_print(f"[debug] Query-supported evidence lines: {len(turn.evidence_lines)}")
     for evidence_line in turn.evidence_lines:
@@ -463,10 +467,18 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     domain-agnostic: it consults whatever is un-consulted, keyed on answer
     completeness, not any topic keyword. State is mutated ONLY on a
     successful adoption, so a partial primary answer is preserved when the
-    cascade finds nothing."""
-    unconsulted = [
-        d for d in (getattr(runtime, "domains", None) or []) if d.name not in turn.routed_domain_names
-    ]
+    cascade finds nothing.
+
+    A domain the first answer drew on TOGETHER WITH the main index is tried
+    again on its own as well, the way every cascade domain is answered: a
+    same-item document in the main index (a purchase receipt beside a return
+    email) framed the mixed answer wrongly ("the tracking number is not
+    provided", with the tracking number in the evidence) while the domain alone
+    answered correctly."""
+    all_domains = getattr(runtime, "domains", None) or []
+    unconsulted = [d for d in all_domains if d.name not in turn.routed_domain_names]
+    if turn.domain_mixed_with_main:
+        unconsulted += [d for d in all_domains if d.name in turn.routed_domain_names]
     cascade_possible = bool(unconsulted) and not turn.answers_clarification
     # Computed once per answer and reused by the clarification check below.
     turn.answer_completeness = ""
@@ -493,7 +505,9 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
             turn.excluded_for_display = None
             turn.domain_superseded = cascade["superseded"]
             turn.answer_completeness = cascade["completeness"]
-            turn.routed_domain_names = turn.routed_domain_names + cascade["domain_names"]
+            turn.routed_domain_names = turn.routed_domain_names + [
+                name for name in cascade["domain_names"] if name not in turn.routed_domain_names
+            ]
             turn.answer_was_dismissive = False
             turn.offered_closest_match = bool(cascade.get("closest_match"))
 
