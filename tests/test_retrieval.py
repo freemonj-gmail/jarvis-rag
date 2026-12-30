@@ -446,5 +446,36 @@ class FileInventoryEvidenceTests(unittest.TestCase):
         self.assertFalse(any("COMPLETE FILE LIST" in line for line in query_lines))
 
 
+class SourceHintTests(unittest.TestCase):
+    """A file the user names is always searched, even when the question being
+    searched is an earlier one ("The answer is in X.pdf" re-asks it)."""
+
+    def test_the_file_the_latest_message_names_is_searched(self):
+        from jarvisrag.retrieval import _retrieve_query_supported_evidence
+
+        bills = {
+            f"n{year}": TextNode(text=f"Water bill for {year}: the total annual amount due is ${year % 100},120.00.",
+                                 metadata={"file_name": f"WaterBill_{year}.pdf", "file_path": f"/docs/WaterBill_{year}.pdf"})
+            for year in (2024, 2025)
+        }
+        retriever = Mock()
+        retriever.retrieve.return_value = []
+        retriever._jarvis_docstore = Mock(docs=bills)
+
+        def files(lines):
+            return sorted({line.split(":")[0].lstrip("- ") for line in lines})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            asked = "What is the total in WaterBill_2024.pdf?"
+            # The previous question's file without a correction; the corrected file with one.
+            self.assertEqual(files(_retrieve_query_supported_evidence(asked, retriever)[0]), ["WaterBill_2024.pdf"])
+            corrected = _retrieve_query_supported_evidence(asked, retriever, source_hints=["waterbill_2025.pdf"])[0]
+            self.assertEqual(files(corrected), ["WaterBill_2025.pdf"])
+            # A previous question that names no file.
+            corrected = _retrieve_query_supported_evidence(
+                "What is my water bill total?", retriever, source_hints=["waterbill_2025.pdf"])[0]
+            self.assertEqual(files(corrected), ["WaterBill_2025.pdf"])
+
+
 if __name__ == "__main__":
     unittest.main()

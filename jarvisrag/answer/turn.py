@@ -45,6 +45,9 @@ class Turn:
     # email) can frame the domain's answer wrongly, so a short answer retries
     # that domain on its own in the cascade.
     domain_mixed_with_main: bool = False
+    # The latest message only says where the answer is ("The answer is in
+    # X.pdf"); the earlier question is answered from the named file alone.
+    source_correction: bool = False
     # The answer is a closest match offered as such (it may concern a different
     # item); it already tells the user how to steer, so no question is appended.
     offered_closest_match: bool = False

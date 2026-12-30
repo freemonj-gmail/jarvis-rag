@@ -442,11 +442,13 @@ def _retrieve_query_supported_evidence(
     retriever: object,
     home_corpus_dir: str | None = None,
     keep_file: Callable[[str], bool] | None = None,
+    source_hints: list[str] | None = None,
 ) -> tuple[list[str], list[object]]:
     """Evidence for ``user_query``: every search phrasing of it is retrieved and
     the results fused. ``keep_file(file name)`` narrows the fused candidates
     BEFORE the evidence is selected, so a filtered-out file cannot crowd a
-    wanted one out of it."""
+    wanted one out of it. ``source_hints`` are the files the user's latest
+    message names; without any, the files the query itself names are used."""
     max_queries = 20  # fixed ceiling on query paraphrases; the generator yields far fewer
     max_evidence = _max_evidence_lines()
     all_nodes = []
@@ -483,7 +485,9 @@ def _retrieve_query_supported_evidence(
     # When the user explicitly names a file (e.g. "review Resume_2026.docx"),
     # pure vector ranking can miss it if the natural-language phrasing matches
     # other documents better. Force-include all chunks from the named file(s).
-    source_hints = _extract_source_hints(user_query)
+    # The latest message's files win: "The answer is in X.pdf" is searched with
+    # the previous question, which names another file or none.
+    source_hints = list(source_hints or []) or _extract_source_hints(user_query)
     if source_hints:
         forced_nodes = _force_include_source_hinted_nodes(
             retriever, source_hints, seen_node_ids
@@ -515,6 +519,36 @@ def _retrieve_query_supported_evidence(
     return evidence_lines, all_nodes
 
 
+def _retriever_docstore(retriever: object):
+    """The docstore behind a retriever, wherever llama-index or the hybrid
+    retriever exposes it; None when it has none."""
+    return (
+        getattr(retriever, "_jarvis_docstore", None)
+        or getattr(retriever, "_docstore", None)
+        or getattr(getattr(retriever, "_index", None), "docstore", None)
+        or getattr(getattr(retriever, "index", None), "docstore", None)
+    )
+
+
+def _retriever_holds_files(retriever: object, source_hints: list[str]) -> bool:
+    """Whether any chunk behind ``retriever`` comes from a file a hint names."""
+    hint_basenames = {os.path.basename(h).lower() for h in source_hints or [] if h}
+    docstore = _retriever_docstore(retriever)
+    if not hint_basenames or docstore is None:
+        return False
+    try:
+        nodes = (docstore.docs or {}).values()
+    except Exception:
+        return False
+    for node in nodes:
+        metadata = getattr(node, "metadata", None) or {}
+        name = str(metadata.get("file_name") or "").lower()
+        path = str(metadata.get("file_path") or "").lower()
+        if any(h in name or h in path for h in hint_basenames):
+            return True
+    return False
+
+
 def _force_include_source_hinted_nodes(
     retriever: object,
     source_hints: list[str],
@@ -529,12 +563,7 @@ def _force_include_source_hinted_nodes(
     attaches the docstore as `_jarvis_docstore`; we check that first.
     """
     extra: list[object] = []
-    docstore = (
-        getattr(retriever, "_jarvis_docstore", None)
-        or getattr(retriever, "_docstore", None)
-        or getattr(getattr(retriever, "_index", None), "docstore", None)
-        or getattr(getattr(retriever, "index", None), "docstore", None)
-    )
+    docstore = _retriever_docstore(retriever)
     if docstore is None:
         print(
             f"[jarvis] source-hint force-include: no docstore on retriever "
@@ -560,7 +589,7 @@ def _force_include_source_hinted_nodes(
         if any(h in fname or h in fpath for h in hint_basenames):
             seen_node_ids.add(node_id)
             extra.append(node)
-    print(
+    debug_print(
         f"[jarvis] source-hint force-include: hints={sorted(hint_basenames)} "
         f"docstore_size={len(all_docs)} matched={len(extra)}"
     )
@@ -580,12 +609,7 @@ def _force_include_home_corpus_nodes(
     located the same way as in _force_include_source_hinted_nodes.
     """
     extra: list[object] = []
-    docstore = (
-        getattr(retriever, "_jarvis_docstore", None)
-        or getattr(retriever, "_docstore", None)
-        or getattr(getattr(retriever, "_index", None), "docstore", None)
-        or getattr(getattr(retriever, "index", None), "docstore", None)
-    )
+    docstore = _retriever_docstore(retriever)
     if docstore is None:
         return extra
     try:

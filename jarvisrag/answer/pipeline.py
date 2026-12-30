@@ -17,11 +17,12 @@ from jarvisrag.answer.turn import Turn
 from jarvisrag.common.dates import with_explicit_dates
 from jarvisrag.config import debug_print
 from jarvisrag.mcp.connector import fetch_mcp_evidence
-from jarvisrag.retrieval import _evidence_lines_for_turn, _retrieve_query_supported_evidence
+from jarvisrag.retrieval import _evidence_lines_for_turn, _retrieve_query_supported_evidence, _retriever_holds_files
 from jarvisrag.speech import _resolve_spoken_tokens, SilentSpeaker, _spoken_response_text
 from jarvisrag.text.query import (
     _effective_query_for_turn,
     _is_negative_evidence_feedback,
+    _line_matches_source_hints,
     _one_message,
     _query_anchor_terms,
     _query_requests_authoring,
@@ -143,6 +144,10 @@ def _understand(user_query: str, prior: dict[str, object], runtime: QueryRuntime
     turn = Turn(user_query=user_query, prior=prior)
     turn.effective_query, turn.is_follow_up, turn.source_hints = _effective_query_for_turn(
         user_query, prior, _turn_continues_previous(user_query, prior, getattr(runtime, "llm", None))
+    )
+    previous_question = str(prior.get("effective_query") or prior.get("user_query") or "").strip()
+    turn.source_correction = (
+        turn.is_follow_up and bool(turn.source_hints) and turn.effective_query.strip() == previous_question
     )
     # "last year" is searched and answered as the year it is today ("last year
     # (2025)"); the documents only ever name the year itself.
@@ -268,11 +273,20 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
     active_domains, keyword_domains = _domains_for_turn(
         effective_user_query, domains, prior_domain_names
     )
+    # A follow-up that names a file ("The answer is in X.pdf") stays with the
+    # previous turn's domain only if that domain holds the file: sticking to the
+    # mail domain kept a launch-folder file out of the answer.
+    if active_domains and not keyword_domains and turn.source_hints:
+        holding = [d for d in active_domains if _retriever_holds_files(d.retriever, turn.source_hints)]
+        if len(holding) != len(active_domains):
+            debug_print(f"[debug] Named file not in {[d.name for d in active_domains if d not in holding]}; "
+                        "not sticking to it.")
+        active_domains = holding
     if keyword_domains:
         turn.domain_routed = True
         turn.routed_domain_names = [d.name for d in keyword_domains]
         turn.domain_evidence, turn.domain_refs, turn.domain_superseded = _retrieve_domain_evidence(
-            effective_user_query, keyword_domains
+            effective_user_query, keyword_domains, source_hints=turn.source_hints
         )
         turn.domain_evidence = _with_attachment_evidence(effective_user_query, turn.domain_evidence, keyword_domains)
     elif active_domains:
@@ -286,13 +300,14 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
             turn.domain_routed = True
             turn.routed_domain_names = [d.name for d in active_domains]
             turn.domain_evidence, turn.domain_refs, turn.domain_superseded = _retrieve_domain_evidence(
-                effective_user_query, active_domains
+                effective_user_query, active_domains, source_hints=turn.source_hints
             )
             turn.domain_evidence = _with_attachment_evidence(effective_user_query, turn.domain_evidence, active_domains)
     main_evidence, source_nodes = _retrieve_query_supported_evidence(
         effective_user_query,
         runtime.doc_retriever,
         home_corpus_dir=(None if turn.domain_routed else runtime.home_corpus_dir),
+        source_hints=turn.source_hints,
     )
     main_evidence = _evidence_lines_for_turn(
         main_evidence,
@@ -337,6 +352,12 @@ def _gather_evidence(turn: Turn, runtime: QueryRuntime) -> None:
         main_evidence,
         **_evidence_budget(),
     )
+    # "The answer is in X.pdf" is answered from X alone: with other files
+    # beside it, the answer came from them (another person's license).
+    named = [line for line in turn.evidence_lines if _line_matches_source_hints(line, turn.source_hints)]
+    if turn.source_correction and named:
+        debug_print(f"[debug] Answering from the named file(s) only: {turn.source_hints}")
+        turn.evidence_lines = named
     tiered = set(turn.mcp_evidence) | set(turn.domain_evidence)
     turn.domain_mixed_with_main = bool(turn.domain_evidence) and any(
         line not in tiered for line in turn.evidence_lines
@@ -460,6 +481,13 @@ def _closest_match_answer(cascade: dict, turn: Turn) -> dict | None:
     return {**cascade, "response_text": f"{notice}\n\n{cascade['response_text']}\n\n{steer}"}
 
 
+def _named_file_in_evidence(turn: Turn) -> bool:
+    """Whether a file the user's latest message names is in the evidence."""
+    return bool(turn.source_hints) and any(
+        _line_matches_source_hints(line, turn.source_hints) for line in turn.evidence_lines
+    )
+
+
 def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     """Failure-triggered domain cascade (G1): the primary answer (home/main +
     any keyword-routed domain) did not fully answer -- either it failed
@@ -481,12 +509,17 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     same-item document in the main index (a purchase receipt beside a return
     email) framed the mixed answer wrongly ("the tracking number is not
     provided", with the tracking number in the evidence) while the domain alone
-    answered correctly."""
+    answered correctly.
+
+    A file the user's latest message names ("The answer is in X.pdf") that is
+    in the evidence is the source the user chose: no other source's answer
+    replaces it (an email's answer did, for a license scan that does not
+    label its expiry date)."""
     all_domains = getattr(runtime, "domains", None) or []
     unconsulted = [d for d in all_domains if d.name not in turn.routed_domain_names]
     if turn.domain_mixed_with_main:
         unconsulted += [d for d in all_domains if d.name in turn.routed_domain_names]
-    cascade_possible = bool(unconsulted) and not turn.answers_clarification
+    cascade_possible = bool(unconsulted) and not turn.answers_clarification and not _named_file_in_evidence(turn)
     # Computed once per answer and reused by the clarification check below.
     turn.answer_completeness = ""
     if turn.review_passed and cascade_possible:
@@ -526,8 +559,10 @@ def _check_evidence_topic(turn: Turn, runtime: QueryRuntime) -> None:
     judge by meaning whether it is about the question at all. If not, the
     question is outside the indexed documents: answer from general
     knowledge instead of presenting unrelated text as "relevant evidence".
-    An answered question never reaches the check, so it costs nothing there."""
-    if not turn.evidence_lines:
+    An answered question never reaches the check, so it costs nothing there.
+    Evidence from a file the user named is about the question by the user's
+    own word."""
+    if not turn.evidence_lines or _named_file_in_evidence(turn):
         return
     if turn.review_passed and not turn.answer_completeness:
         turn.answer_completeness = _answer_completeness(turn.effective_query, turn.response_text, runtime.llm)

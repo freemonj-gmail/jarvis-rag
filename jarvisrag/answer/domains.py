@@ -157,6 +157,7 @@ def _retrieve_domain_evidence(
     query: str,
     domains: list[Domain] | None,
     keep_file: Callable[[str], bool] | None = None,
+    source_hints: list[str] | None = None,
 ) -> tuple[list[str], list[str], set[str]]:
     """Retrieve evidence from the already-selected domain corpora.
 
@@ -168,7 +169,8 @@ def _retrieve_domain_evidence(
     returns nothing and the turn falls back to normal retrieval. Returns the
     evidence lines, the References they must be citeable by, and the filenames
     those references replace. ``keep_file`` narrows each domain's candidates to
-    the files it accepts before the evidence is selected."""
+    the files it accepts before the evidence is selected; ``source_hints`` are
+    the files the user's latest message names."""
     if not domains:
         return [], [], set()
     # Domain evidence is capped at the SAME budget the retriever already applies to
@@ -184,8 +186,8 @@ def _retrieve_domain_evidence(
     for domain in domains:
         try:
             evidence, source_nodes = _retrieve_query_supported_evidence(
-                query, domain.retriever, keep_file=keep_file
-            ) if keep_file else _retrieve_query_supported_evidence(query, domain.retriever)
+                query, domain.retriever, keep_file=keep_file, source_hints=source_hints
+            )
             per_domain.append(list(evidence))
             nodes.extend(source_nodes or [])
         except Exception as exc:  # noqa: BLE001 - never let a domain lookup break a turn

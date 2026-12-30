@@ -1333,7 +1333,8 @@ class CascadeTriggerTests(unittest.TestCase):
         "so the tracking number for the return isn't something I can see here."
     )
 
-    def _run(self, completeness, cascade_result=None, clarifying=""):
+    def _run(self, completeness, cascade_result=None, clarifying="",
+             question="What is the tracking number for the lamp return?"):
         import jarvisrag.answer.pipeline as ans
         runtime = ans.QueryRuntime(
             all_docs=[],
@@ -1348,8 +1349,43 @@ class CascadeTriggerTests(unittest.TestCase):
         ), _patch_answer("_answer_completeness", judge), _patch_answer("_cascade_domain_answer", cascade
         ), _patch_answer("_clarifying_question_from_evidence", return_value=clarifying
         ), contextlib.redirect_stdout(io.StringIO()):
-            turn = ans.handle_query("What is the tracking number for the lamp return?", runtime)
+            turn = ans.handle_query(question, runtime)
         return turn, cascade, judge
+
+    def test_a_named_file_in_the_evidence_is_not_replaced_by_another_source(self):
+        # The user said where the answer is; an email's answer replaced a license
+        # scan that does not label its expiry date.
+        from jarvisrag.answer import verdicts as answer_verdicts
+        _turn, cascade, _judge = self._run(answer_verdicts.ANSWER_PARTIAL,
+                                           question="What is the tracking number in receipt.pdf?")
+        cascade.assert_not_called()
+        # A named file that is not in the evidence does not stop the search.
+        _turn, cascade, _judge = self._run(answer_verdicts.ANSWER_PARTIAL,
+                                           question="What is the tracking number in label.pdf?")
+        cascade.assert_called_once()
+
+    def test_a_correction_naming_a_file_is_answered_from_that_file_alone(self):
+        # "The answer is in X" re-asks the previous question; with other files
+        # beside X the answer came from them (another person's license).
+        import jarvisrag.answer.pipeline as ans
+        evidence = ["- license_a.pdf: Expires 05/06/2031.", "- license_b.jpeg: Date of exp 02/13/2034."]
+        question = "What is my license expiration date?"
+        prior = {"user_query": question, "effective_query": question, "response_text": "It expires in 2034."}
+
+        def drafted_from(message, prior_turn):
+            runtime = ans.QueryRuntime(all_docs=[], llm=Mock(), doc_retriever=object(), domains=[])
+            answer = Mock(return_value=("Your license expires 05/06/2031.", True, "ok"))
+            with _patch_answer("_turn_continues_previous", return_value=True
+            ), _patch_answer("_retrieve_query_supported_evidence", return_value=(list(evidence), [])
+            ), _patch_answer("fetch_mcp_evidence", return_value=[]), _patch_answer("_answer_with_review_loop", answer
+            ), _patch_answer("_answer_completeness", return_value="answered"
+            ), contextlib.redirect_stdout(io.StringIO()):
+                ans.handle_query(message, runtime, prior_turn)
+            return answer.call_args.args[1]
+
+        self.assertEqual(drafted_from("The answer is in license_a.pdf", prior), ["- license_a.pdf: Expires 05/06/2031."])
+        # A question that names a file and asks something new keeps all its evidence.
+        self.assertEqual(len(drafted_from("When does the license in license_b.jpeg expire?", prior)), 2)
 
     def test_a_closest_match_gets_no_appended_question_and_awaits_nothing(self):
         import jarvisrag.answer.pipeline as ans
@@ -1478,9 +1514,13 @@ class StickyDomainRoutingTests(unittest.TestCase):
     """A follow-up keeps the previous turn's domain; a new question does not
     inherit it, however relevant that domain happens to look."""
 
-    def _run(self, continues: bool):
+    def _run(self, continues: bool, message: str = "Which employers appear on my resume?", mail_files=()):
         import jarvisrag.answer.pipeline as ans
-        mail = Domain(name="mail", retriever=object(), index=object(), match_any=["email"])
+        from llama_index.core.schema import TextNode
+        mail_retriever = Mock()
+        mail_retriever._jarvis_docstore = Mock(docs={
+            f"m{i}": TextNode(text="An emailed attachment.", metadata={"file_name": name}) for i, name in enumerate(mail_files)})
+        mail = Domain(name="mail", retriever=mail_retriever, index=object(), match_any=["email"])
         runtime = ans.QueryRuntime(all_docs=[], llm=Mock(), doc_retriever=object(), doc_index=object(), domains=[mail])
         prior = {"user_query": "What was the total price paid for the car?", "effective_query": "What was the total price paid for the car?",
                  "response_text": "The total price was $41,875.", "domain_names": ["mail"]}
@@ -1494,8 +1534,16 @@ class StickyDomainRoutingTests(unittest.TestCase):
         ), _patch_answer("_answer_completeness", return_value="answered"
         ), _patch_answer("_evidence_concerns_question", return_value=True
         ), contextlib.redirect_stdout(io.StringIO()):
-            ans.handle_query("Which employers appear on my resume?", runtime, prior)
+            ans.handle_query(message, runtime, prior)
         return domain_lookup
+
+    def test_a_follow_up_naming_a_file_sticks_only_to_a_domain_that_holds_it(self):
+        # "The answer is in X" stayed with the mail domain, which kept a
+        # launch-folder file out of the answer.
+        correction = "The answer is in Car_Contract.pdf"
+        self.assertEqual(self._run(continues=True, message=correction).call_count, 0)
+        lookup = self._run(continues=True, message=correction, mail_files=["Car_Contract.pdf"])
+        self.assertEqual([d.name for d in lookup.call_args_list[0].args[1]], ["mail"])
 
     def test_a_new_question_does_not_inherit_the_previous_domain(self):
         self.assertEqual(self._run(continues=False).call_count, 0)
