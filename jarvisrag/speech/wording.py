@@ -141,6 +141,72 @@ def _expand_time_units(text: str) -> str:
     return _TIME_UNIT_RE.sub(_repl, text)
 
 
+# A whole number followed by a unit of time is a duration, never an identifier,
+# so it is spelled out the way money is: left to the context step, "the return
+# label 102 days ago" was read as a label number ("one zero two days"). A year
+# followed by a lone "year" ("the 2026 year-end") is left alone.
+_DURATION_RE = re.compile(
+    r"(?<![\w.,$/:-])(" + INTEGER_PATTERN + r")(\s+)((?:second|minute|hour|day|week|month|year)(s)?)\b(?!-)"
+)
+
+
+def _spell_durations(text: str) -> str:
+    """Spell the count in "102 days" -> "one hundred and two days"."""
+    def _repl(match: "re.Match[str]") -> str:
+        digits = match.group(1).replace(",", "")
+        if not match.group(4) and len(digits) == 4 and digits.startswith(("19", "20")):
+            return match.group(0)
+        return f"{_cardinal_words(digits)}{match.group(2)}{match.group(3)}"
+
+    return _DURATION_RE.sub(_repl, text)
+
+
+# A clock time as written in email headers and logs: with seconds and/or a
+# numeric zone offset ("16:27:21 +0000", "11:24:56 -0400", "12:26:46 PM EDT").
+# Said the way people say a time: hour and minutes with AM or PM, the zone as
+# UTC with its offset; the seconds are not said (the printed answer keeps them).
+_CLOCK_TIME_RE = re.compile(
+    r"(?<![\w:.])(\d{1,2}):(\d{2})(?::(\d{2}))?"
+    r"(?:\s*([AaPp])\.?[Mm]\.?(?![A-Za-z]))?"
+    r"(?:\s*(?:([+-])(\d{2})(\d{2})(?!\d)|\b(UTC|GMT)\b))?"
+)
+
+
+def _spoken_clock_times(text: str) -> str:
+    """Read machine-written clock times aloud: "16:27:21 +0000" -> "four
+    twenty-seven PM UTC". A time with neither seconds nor a numeric offset
+    ("4:30", "16:27") is left for the context step, which reads it in context."""
+    def _repl(match: "re.Match[str]") -> str:
+        hour, minute, second, meridiem, sign, off_hours, off_minutes, zone = match.groups()
+        if second is None and sign is None:
+            return match.group(0)
+        hour_value, minute_value = int(hour), int(minute)
+        if hour_value > 23 or minute_value > 59 or (meridiem and not 1 <= hour_value <= 12):
+            return match.group(0)
+        if meridiem:
+            half = "AM" if meridiem.lower() == "a" else "PM"
+        else:
+            half = "AM" if hour_value < 12 else "PM"
+            hour_value = hour_value % 12 or 12
+        spoken = _cardinal_words(str(hour_value))
+        if minute_value:
+            spoken += (" oh " if minute_value < 10 else " ") + _cardinal_words(str(minute_value))
+        spoken += f" {half}"
+        if sign is not None:
+            offset_hours, offset_minutes = int(off_hours), int(off_minutes)
+            if offset_hours or offset_minutes:
+                spoken += f" UTC {'plus' if sign == '+' else 'minus'} {_cardinal_words(str(offset_hours))}"
+                if offset_minutes:
+                    spoken += f" {_cardinal_words(str(offset_minutes))}"
+            else:
+                spoken += " UTC"
+        elif zone:
+            spoken += " UTC"
+        return spoken
+
+    return _CLOCK_TIME_RE.sub(_repl, text)
+
+
 # US-style slash dates with a four-digit year: "1/15/2026" (month/day/year) or
 # "1/2026" (month/year). Year-less forms like "12/25" stay as written because
 # they cannot be told apart from fractions, and a slash inside a larger token
@@ -335,6 +401,12 @@ def _normalize_for_speech(text: str, roman_numerals: bool = True) -> str:
     # 7) Sub-second time units attached to a number: "200 ms" -> "200
     #    milliseconds", "5us" -> "5 microseconds", "10 ns" -> "10 nanoseconds".
     s = _expand_time_units(s)
+
+    # 7b) Machine-written clock times ("16:27:21 +0000") and whole-number
+    #     durations ("102 days") are said as people say them, before the
+    #     context step can read either as a code.
+    s = _spoken_clock_times(s)
+    s = _spell_durations(s)
 
     # 8) Slash dates -> spoken dates: "1/1/2026" -> "January first, twenty
     #    twenty-six", "1/2026" -> "January twenty twenty-six". Runs after the

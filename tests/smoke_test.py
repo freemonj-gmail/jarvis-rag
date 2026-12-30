@@ -701,6 +701,23 @@ class SmokeTests(unittest.TestCase):
         for untouched in ("half is 1/2", "Christmas is 12/25", "a ratio of 1/1000", "13/2026", "2/30/2026"):
             assert _normalize_spoken_semantics(untouched) == untouched, untouched
 
+    def test_spoken_durations_and_clock_times(self):
+        # A count before a unit of time is a quantity, even right after a noun the
+        # context step reads as a code ("label 102" was "one zero two days"); a
+        # machine-written time is said with AM or PM and its zone, without seconds.
+        from jarvisrag.speech import _normalize_spoken_semantics
+        assert _normalize_spoken_semantics(
+            "You received the label 102 days ago (3 months and 11 days), sent at 16:27:21 +0000."
+        ) == ("You received the label one hundred and two days ago (three months and eleven days), "
+              "sent at four twenty-seven PM UTC.")
+        assert _normalize_spoken_semantics("forwarded at 11:24:56 -0400") == "forwarded at eleven twenty-four AM UTC minus four"
+        assert _normalize_spoken_semantics("sent at 12:06:46 PM EDT") == "sent at twelve oh six PM EDT"
+        # Codes, plain times, a year before "year-end" and hyphenated terms are left
+        # to the context step.
+        for untouched in ("Order 4411 shipped", "Flight 102 departs at 16:27.", "the 2026 year-end close",
+                          "a 30-year mortgage", "The meeting is at 4:30."):
+            assert _normalize_spoken_semantics(untouched) == untouched, untouched
+
     def test_chatterbox_retires_after_os_kill(self):
         # A worker the OS kills (SIGKILL, an out-of-memory reap) must not be
         # respawned into the same pressure; Chatterbox retires for the session so
