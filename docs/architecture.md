@@ -254,14 +254,41 @@ answers as before.
 percentage increase of my property tax from 2024 to 2026" asks for a number no
 document states. A second short verdict (~0.05 s) judges by meaning whether the
 question needs a new number combined from two or more looked-up figures. If so,
-the model names each calculation as an operation (percentage change, percentage
-of, difference, sum, average, quotient, product) with figures copied from the
+the model names each calculation as an operation (percentage change, change from
+an earlier to a later figure, percentage of, difference, sum, average, quotient,
+product) with figures copied from the
 evidence, one per period or item the question names; it never computes. Jarvis
 checks that every figure appears in the evidence, and a second short verdict
 reads each figure in its own document text (marked where it appears) to confirm
 it is the amount the calculation needs — not another period, or a total that
 also holds other charges. Jarvis then builds the calculator's wording itself
-(naming a fall a decrease), computes it with the same deterministic calculator,
+(naming a fall a decrease, so a change is never a negative amount), computes it
+with the same deterministic calculator,
 and adds each result to the evidence as a "Calculated by Jarvis" line, which the
 answer may then state (that label is never printed or spoken). A question read as
 stated ("What is my escrow shortage?") asks for no calculation.
+
+**Dates and the time between them.** A time named relative to when the question
+is asked is given its date from the system clock before the question is searched
+and answered: "last year" is read as "last year (2025)", "two years ago" as
+"(2024)", "last month" as "(November 2026)", "in the past 3 months" as "(since
+September 27, 2026)". The phrase itself is kept, a phrase already dated is left
+alone, and so is a period of something else ("the last week of June"). A question
+about how long something took, how long ago it happened or how much time passed
+between two events is a calculation too: the model copies the two dates as the
+evidence writes them (or "today"), Jarvis checks that the evidence writes each
+date (in any form — "Fri, 18 Sep 2026 16:27:21 +0000", "September 18, 2026 at
+12:26 PM EDT", "09/18/2026"), the figure verdict confirms each is the date the
+calculation needs, and Jarvis measures the span exactly (calendar days, with
+weeks or months and years beside a long span; hours and minutes, or minutes and
+seconds, between two times less than two days apart). Today's date is read from
+the clock at question time and named only in that calculated line ("to today
+(December 28, 2026)"), so an answer that states it is backed by the evidence;
+it is never placed in the fixed part of a prompt. Each email's subject and sent
+date are recorded from its own metadata whenever it appears in the evidence,
+and only the calculation step sees them: an excerpt that does not show its own
+sent date (only a message's first part carries its headers) is led there by its
+subject and sent date, so a forwarded message's quoted date is not taken for the
+date it was forwarded. The evidence an answer is written from is unchanged —
+shown there, the sent month was read as the month a question names ("the April
+2023 email" for a statement sent in March).

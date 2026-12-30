@@ -168,8 +168,37 @@ def _source_nodes_to_evidence_lines(source_nodes: list[object], max_items: int =
             label += f", page {page_number}"
 
         compact = " ".join(normalize_text(node_text).split())
+        _remember_email_header(metadata)
         evidence_lines.append(f"- {label}: {compact[:4000]}")
     return evidence_lines
+
+
+# Each evidence email's subject and sent date, by file name, recorded whenever
+# evidence is built from its metadata. Only the date calculation reads them
+# (email_header): shown in the evidence an answer is written from, the sent
+# month was read as the month a question names ("the April 2023 email" for a
+# statement sent March 18 with an April due date was "not found").
+_EMAIL_HEADERS: dict[str, tuple[str, str]] = {}
+
+
+# A trailing zone comment ("+0000 (UTC)") adds nothing a date reader needs.
+_ZONE_COMMENT_RE = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def _remember_email_header(metadata: dict) -> None:
+    sent = " ".join(str(metadata.get("email_date") or "").split())
+    name = os.path.basename(str(metadata.get("file_name") or metadata.get("file_path") or ""))
+    if sent and name:
+        subject = " ".join(str(metadata.get("email_subject") or "").split())
+        _EMAIL_HEADERS[name] = (subject, _ZONE_COMMENT_RE.sub("", sent))
+
+
+def email_header(file_name: str) -> tuple[str, str]:
+    """(subject, sent date) of an email seen in evidence, else ("", ""). Only a
+    message's first part carries its headers, and an excerpt is cut around the
+    question's words, so without them a forwarded message's quoted date was
+    taken for the date it was forwarded."""
+    return _EMAIL_HEADERS.get(file_name, ("", ""))
 
 
 def _source_nodes_to_query_evidence_lines(
@@ -224,6 +253,7 @@ def _source_nodes_to_query_evidence_lines(
             continue
 
         metadata = getattr(node, "metadata", {}) or {}
+        _remember_email_header(metadata)
         node_fname = str(metadata.get("file_name") or "").lower()
         node_fpath = str(metadata.get("file_path") or "").lower()
         is_source_hinted = bool(hint_basenames) and any(

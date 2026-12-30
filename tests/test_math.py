@@ -396,6 +396,8 @@ class MathLaneTests(unittest.TestCase):
             '{"what": "change in the water bill from 2024 to 2025", "operation": "percentage_change", '
             '"figures": ["$1,200.00", "$1,140.00"]}',
             '{"what": "sewer share of the 2025 bill", "operation": "percentage_of", "figures": ["$300", "$1,140.00"]}',
+            '{"what": "dollar change in the water bill from 2024 to 2025", "operation": "change", '
+            '"figures": ["$1,200.00", "$1,140.00"]}',
             # Skipped: a figure the evidence never states, two numbers in one
             # figure, an operation Jarvis does not know, and a figure whose own
             # words name a total that also holds another charge.
@@ -407,13 +409,15 @@ class MathLaneTests(unittest.TestCase):
         question = "How did my water bill change from 2024 to 2025, and what share was sewer?"
         model = _Model("CALCULATE", plan)
         lines = _calculation_evidence(question, evidence, model)
-        # A fall is named a decrease (never a negative increase) and the
-        # two-decimal form an answer states is given.
+        # A fall is named a decrease (never a negative increase or change) and
+        # the two-decimal form an answer states is given.
         assert lines == [
             "- Calculated by Jarvis: change in the water bill from 2024 to 2025: "
             "The percentage decrease from 1200 to 1140 equals 5 percent.",
             "- Calculated by Jarvis: sewer share of the 2025 bill: 300 as a percentage of 1140 equals "
             "approximately 26.315789473684 percent. Rounded to two decimal places: 26.32 percent.",
+            "- Calculated by Jarvis: dollar change in the water bill from 2024 to 2025: "
+            "a decrease from 1200 to 1140; 1200 minus 1140 equals 60.",
         ], lines
         # The figure check sees each figure marked in its own document text.
         assert "bill_a.pdf, page 1: ...Water bill total for 2024: $[[1,200.00]]" in model.checked[0], model.checked[0]
@@ -421,6 +425,108 @@ class MathLaneTests(unittest.TestCase):
         model = _Model("READ", plan)
         assert _calculation_evidence(question, evidence, model) == [] and model.planned == 0
         assert _calculation_evidence(question, evidence, _Model("CALCULATE", "NONE")) == []
+
+    def test_the_time_between_dates_is_computed_by_jarvis(self):
+        from datetime import datetime
+        from unittest.mock import patch
+        from jarvisrag.answer.calculations import _calculation_evidence
+        from jarvisrag.common.dates import span_phrase, with_explicit_dates
+
+        now = datetime(2026, 3, 15, 9, 0)
+        # A time named relative to now is given its date; one already dated, a
+        # period of something else and a question with no such time are kept.
+        assert with_explicit_dates(
+            "What was my water bill last year, and what changed in the past 3 months?", now
+        ) == "What was my water bill last year (2025), and what changed in the past 3 months (since December 15, 2025)?"
+        assert with_explicit_dates("the limit two years ago and last month's statement", now) == (
+            "the limit two years ago (2024) and last month's (February 2026) statement")
+        for unchanged in ("last year (2025)", "the last week of June", "How many days ago did it ship?"):
+            assert with_explicit_dates(unchanged, now) == unchanged
+        assert span_phrase(datetime(2026, 3, 12, 12, 26, 46), True, datetime(2026, 3, 12, 12, 27, 28), True) == "42 seconds"
+        assert span_phrase(datetime(2024, 7, 1), False, datetime(2026, 12, 27), False) == (
+            "909 days (2 years, 5 months and 26 days)")
+        assert span_phrase(datetime(2026, 3, 9), False, datetime(2026, 3, 2), False) == "7 days before"
+
+        class _Model:
+            def __init__(self):
+                self.checked = []
+
+            def chat(self, messages):
+                prompt = messages[-1].content
+                if "decide whether answering a user's question needs a calculation" in prompt:
+                    reply = "CALCULATE"
+                elif "marked [[like this]]" in prompt:
+                    self.checked.append(prompt)
+                    reply = "YES"
+                else:
+                    reply = "\n".join([
+                        '{"what": "time from order to shipping", "operation": "days_between", '
+                        '"figures": ["March 2, 2026 at 10:15 AM", "March 9, 2026"]}',
+                        '{"what": "time since delivery", "operation": "days_between", "figures": ["3/12/2026", "today"]}',
+                        # Skipped: a date the evidence never writes, and one without its day.
+                        '{"what": "not stated", "operation": "days_between", "figures": ["March 1, 2026", "today"]}',
+                        '{"what": "no day", "operation": "days_between", "figures": ["March 2026", "today"]}',
+                    ])
+                return type("R", (), {"message": type("M", (), {"content": reply})()})()
+
+        evidence = [
+            "- order.emlx: Order 4411 for a desk lamp was placed on Monday, March 2, 2026 at 10:15 AM.",
+            "- ship.emlx: Your lamp shipped March 9, 2026. It was delivered on 3/12/2026.",
+        ]
+        model = _Model()
+        with patch("jarvisrag.answer.calculations.datetime") as clock:
+            clock.now.return_value = now
+            lines = _calculation_evidence("How long did my lamp take to ship, and how long ago was it delivered?",
+                                          evidence, model)
+        # Today's date comes from the clock and is named, so an answer stating it is supported.
+        assert lines == [
+            "- Calculated by Jarvis: time from order to shipping: 7 days, from March 2, 2026 at 10:15 AM to March 9, 2026.",
+            "- Calculated by Jarvis: time since delivery: 3 days, from 3/12/2026 to today (March 15, 2026).",
+        ], lines
+        assert "[[Monday, March 2, 2026 at 10:15 AM]]" in model.checked[0] and "[[today]]" in model.checked[1], model.checked
+
+    def test_an_emails_sent_date_is_shown_to_the_date_calculation_only(self):
+        # A later part of a forwarded message shows the original's date, not when
+        # it was forwarded. The sent date comes from the message's own metadata:
+        # the calculation sees it, the evidence an answer is written from does not
+        # (there the sent month was read as the month a question names).
+        from llama_index.core.schema import TextNode
+        from jarvisrag.answer.calculations import _calculation_evidence
+        from jarvisrag.retrieval import _source_nodes_to_evidence_lines
+
+        sent = "Sat, 26 Sep 2026 11:24:56 -0400"
+        forwarded = TextNode(
+            text="Begin forwarded message: Date: September 18, 2026 at 9:05 AM EDT. Your lamp return request was approved.",
+            metadata={"file_name": "fwd.emlx", "email_subject": "Fwd: Lamp return", "email_date": sent + " (UTC)"})
+        label = TextNode(text="Your lamp return label was created on September 18, 2026 at 9:06 AM EDT.",
+                         metadata={"file_name": "label.emlx", "email_subject": "Return label",
+                                   "email_date": "Fri, 18 Sep 2026 13:06:00 +0000"})
+        evidence = _source_nodes_to_evidence_lines([forwarded, label])
+        assert evidence[0] == ("- fwd.emlx: Begin forwarded message: Date: September 18, 2026 at 9:05 AM EDT. "
+                               "Your lamp return request was approved."), evidence
+
+        class _Model:
+            def __init__(self):
+                self.prompts = []
+
+            def chat(self, messages):
+                prompt = messages[-1].content
+                self.prompts.append(prompt)
+                if "decide whether answering a user's question needs a calculation" in prompt:
+                    reply = "CALCULATE"
+                elif "marked [[like this]]" in prompt:
+                    reply = "YES"
+                else:
+                    reply = ('{"what": "time from the label to forwarding the approval", "operation": "days_between", '
+                             f'"figures": ["September 18, 2026 at 9:06 AM EDT", "{sent}"]}}')
+                return type("R", (), {"message": type("M", (), {"content": reply})()})()
+
+        model = _Model()
+        lines = _calculation_evidence("How long after the label did I forward the approval?", evidence, model)
+        assert lines == [f"- Calculated by Jarvis: time from the label to forwarding the approval: 8 days, "
+                         f"from September 18, 2026 at 9:06 AM EDT to {sent}."], lines
+        planning = next(p for p in model.prompts if "Do not calculate anything yourself" in p)
+        assert f'- fwd.emlx: (Email "Fwd: Lamp return", sent {sent}) Begin forwarded message' in planning, planning
 
     def test_compound_interest_and_loans(self):
         router = MathQueryRouter()

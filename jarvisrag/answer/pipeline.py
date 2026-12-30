@@ -14,6 +14,7 @@ import os
 from jarvisrag.answer.math import solve_math_query, suggest_math_correction
 from jarvisrag.answer.runtime import QueryRuntime
 from jarvisrag.answer.turn import Turn
+from jarvisrag.common.dates import with_explicit_dates
 from jarvisrag.config import debug_print
 from jarvisrag.mcp.connector import fetch_mcp_evidence
 from jarvisrag.retrieval import _evidence_lines_for_turn, _retrieve_query_supported_evidence
@@ -143,6 +144,12 @@ def _understand(user_query: str, prior: dict[str, object], runtime: QueryRuntime
     turn.effective_query, turn.is_follow_up, turn.source_hints = _effective_query_for_turn(
         user_query, prior, _turn_continues_previous(user_query, prior, getattr(runtime, "llm", None))
     )
+    # "last year" is searched and answered as the year it is today ("last year
+    # (2025)"); the documents only ever name the year itself.
+    dated = with_explicit_dates(turn.effective_query)
+    if dated != turn.effective_query:
+        debug_print(f"[debug] Relative dates resolved: {dated}")
+    turn.effective_query = dated
     if turn.is_follow_up:
         debug_print("[debug] Treated user input as a follow-up clarification.")
         debug_print(f"[debug] Effective query: {turn.effective_query}")

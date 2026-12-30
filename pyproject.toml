@@ -35,6 +35,7 @@ dependencies = [
     "ocrmac>=1.0.0 ; sys_platform == 'darwin'",
     "psutil>=7.2.2",
     "beautifulsoup4>=4.14.3",
+    "python-dateutil>=2.9.0.post0",
 ]
 
 # NOTE: The Surya layout/recognition backend for the confidence-routed page

@@ -7,16 +7,19 @@ percentage), and the figure check rightly rejects a number the evidence never
 gives. So the model only writes each calculation with figures copied from the
 evidence; Jarvis checks that every figure is there, and the calculator computes
 it exactly. Each result joins the evidence as a calculated line, which the
-answer may then state.
+answer may then state. The time between two dates is calculated the same way:
+the model copies the dates (or "today"), and Jarvis reads and measures them.
 """
 
 import json
 import re
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from llama_index.core.base.llms.types import ChatMessage, MessageRole
 
+from jarvisrag.common.dates import dates_in, is_today, long_date, parse_date, span_phrase
 from jarvisrag.common.numbers import NUMBER_PATTERN, number_value
 from jarvisrag.config import debug_print
 from jarvisrag.iotools import Spinner
@@ -25,6 +28,7 @@ from jarvisrag.answer.grounding import _concrete_values
 from jarvisrag.answer.math import MathQueryRouter
 from jarvisrag.answer.prompts import _calculation_task, _evidence_prompt
 from jarvisrag.answer.verdicts import _figures_fit_calculation, _question_needs_calculation
+from jarvisrag.retrieval import email_header
 from jarvisrag.speech import CALCULATED_LABEL
 
 
@@ -44,6 +48,7 @@ _CALCULATION_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 # (None = any number).
 _OPERATION_FIGURES: dict[str, tuple[int, int | None]] = {
     "percentage_change": (2, 2),
+    "change": (2, 2),
     "percentage_of": (2, 2),
     "difference": (2, 2),
     "quotient": (2, 2),
@@ -62,6 +67,15 @@ _CONTEXT_BEFORE = 160
 
 
 _CONTEXT_AFTER = 40
+
+
+# An email names its date before its subject ("Date: ... Subject: ..."), so a
+# date is shown with more of the text after it than an amount is.
+_DATE_CONTEXT_AFTER = 120
+
+
+# The operation that measures time: its figures are dates, not amounts.
+_DATE_SPAN = "days_between"
 
 
 # Only the highest-ranked place a figure appears is shown: the same number can
@@ -87,8 +101,9 @@ def _plain(value: Decimal) -> str:
 def _calculation_phrase(operation: str, values: list[Decimal]) -> str | None:
     """The calculator's wording of ``operation`` on ``values``; None for an
     unknown operation, the wrong number of figures, or a zero divisor. A
-    percentage change is named for what the figures do (4,312.80 to 4,100.25 is
-    a decrease), so the result is never a negative "increase"."""
+    percentage change and a change are named for what the figures do (4,312.80
+    to 4,100.25 is a decrease), so the result is never a negative "increase"
+    or a negative change."""
     if operation not in _OPERATION_FIGURES:
         return None
     fewest, most = _OPERATION_FIGURES[operation]
@@ -103,6 +118,8 @@ def _calculation_phrase(operation: str, values: list[Decimal]) -> str | None:
             return None
         direction = "decrease" if second < first else "increase"
         return f"percentage {direction} from {names[0]} to {names[1]}"
+    if operation == "change":
+        return f"{names[0]} minus {names[1]}" if second < first else f"{names[1]} minus {names[0]}"
     if operation in {"percentage_of", "quotient"} and second == 0:
         return None
     wording = {"percentage_of": "as a percentage of", "difference": "minus", "quotient": "divided by", "product": "times"}
@@ -157,6 +174,79 @@ def _figure_contexts(value: Decimal, evidence_lines: list[str]) -> list[str]:
     return contexts
 
 
+def _date_contexts(when: datetime, has_time: bool, lines: list[str]) -> list[str]:
+    """The text around the first place ``lines`` write the date ``when`` (in
+    any form; to the minute when both state a time), labelled with its source."""
+    for line in lines:
+        source, _, body = line.lstrip("- ").partition(": ")
+        if not body:
+            source, body = "", line
+        for match, found, found_has_time in dates_in(body):
+            if found.date() != when.date():
+                continue
+            if has_time and found_has_time and (found.hour, found.minute) != (when.hour, when.minute):
+                continue
+            before = body[max(0, match.start() - _CONTEXT_BEFORE) : match.start()]
+            after = body[match.end() : match.end() + _DATE_CONTEXT_AFTER]
+            around = " ".join(f"{before}[[{match.group(0)}]]{after}".split())
+            return [f"{source}: ...{around}..." if source else f"...{around}..."]
+    return []
+
+
+def _with_sent_dates(evidence_lines: list[str]) -> list[str]:
+    """The evidence with each email excerpt that does not show its own sent
+    date led by its subject and sent date, for the calculation step only: a
+    time span needs when a message was sent, which a later part of a forwarded
+    message does not say (its quoted date is the original's)."""
+    noted: list[str] = []
+    for line in evidence_lines:
+        source, separator, body = line.lstrip("- ").partition(": ")
+        subject, sent = email_header(source) if separator else ("", "")
+        if not sent or sent in body:
+            noted.append(line)
+            continue
+        note = f'(Email "{subject}", sent {sent})' if subject else f"(Email sent {sent})"
+        noted.append(f"- {source}: {note} {body}")
+    return noted
+
+
+def _date_span_line(what: str, figures: list[str], evidence_lines: list[str], user_query: str,
+                    llm_client: Any) -> str | None:
+    """The calculated line for the time between two dates the evidence or the
+    question writes, or from one of them to today (read from the system clock;
+    the line names today's date, so an answer stating it is supported by the
+    evidence); None when a date is not stated there or is not the date the
+    calculation needs."""
+    if len(figures) != 2:
+        debug_print(f"[debug] Calculation skipped; a time span takes two dates: {figures}")
+        return None
+    now = datetime.now()
+    readings: list[tuple[datetime, bool]] = []
+    stated: list[tuple[str, list[str]]] = []
+    for figure in figures:
+        if is_today(figure):
+            readings.append((now, True))
+            stated.append((figure, ["[[today]], the current date"]))
+            continue
+        reading = parse_date(figure)
+        if reading is None:
+            debug_print(f"[debug] Calculation skipped; not a full date: {figure!r}.")
+            return None
+        contexts = _date_contexts(*reading, evidence_lines) or (
+            ["given in the question"] if _date_contexts(*reading, [user_query]) else [])
+        if not contexts:
+            debug_print(f"[debug] Calculation skipped; the date is not in the evidence: {figure!r}.")
+            return None
+        readings.append(reading)
+        stated.append((figure, contexts))
+    if not _figures_fit_calculation(what, stated, llm_client):
+        debug_print(f"[debug] Calculation skipped; the dates are not the ones it needs: {what}: {figures}")
+        return None
+    (start, start_has_time), (end, end_has_time) = readings
+    names = [f"today ({long_date(now)})" if is_today(figure) else figure for figure in figures]
+    return f"- {CALCULATED_LABEL}: {what}: {span_phrase(start, start_has_time, end, end_has_time)}, from {names[0]} to {names[1]}."
+
+
 def _calculated_lines(reply: str, evidence_lines: list[str], user_query: str, llm_client: Any) -> list[str]:
     """Evidence lines for the calculations in the model's reply that use only
     figures the evidence or question states, whose surrounding text shows they
@@ -170,6 +260,13 @@ def _calculated_lines(reply: str, evidence_lines: list[str], user_query: str, ll
         if not what or not isinstance(figures, list):
             continue
         figures = [str(figure).strip() for figure in figures]
+        if operation == _DATE_SPAN:
+            text = _date_span_line(what, figures, _with_sent_dates(evidence_lines), user_query, llm_client)
+            if text and text not in lines:
+                lines.append(text)
+            if len(lines) >= _MAX_CALCULATIONS:
+                break
+            continue
         values = [_figure(figure) for figure in figures]
         if not values or any(value is None for value in values):
             debug_print(f"[debug] Calculation skipped; each figure must be one number: {figures}")
@@ -190,6 +287,10 @@ def _calculated_lines(reply: str, evidence_lines: list[str], user_query: str, ll
             debug_print(f"[debug] Calculation skipped; cannot compute {operation!r} of {figures}.")
             continue
         text = f"- {CALCULATED_LABEL}: {what}: {result.response_text}"
+        if operation == "change":
+            first, second = known
+            direction = "a decrease" if second < first else ("no change" if second == first else "an increase")
+            text = f"- {CALCULATED_LABEL}: {what}: {direction} from {_plain(first)} to {_plain(second)}; {result.response_text}"
         text += _rounded_note(result.response_text, result.value)
         if text not in lines:
             lines.append(text)
@@ -204,7 +305,7 @@ def _calculation_evidence(user_query: str, evidence_lines: list[str], llm_client
     calculation uses must appear in the evidence or the question."""
     if not evidence_lines or llm_client is None or not _question_needs_calculation(user_query, llm_client):
         return []
-    prompt = _evidence_prompt(user_query, evidence_lines, _calculation_task())
+    prompt = _evidence_prompt(user_query, _with_sent_dates(evidence_lines), _calculation_task())
     reply = ""
     try:
         with Spinner("Calculating"), _llm_output_budget(llm_client, _CALCULATION_MAX_TOKENS):
