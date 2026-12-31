@@ -260,31 +260,44 @@ def current_edition(corpus_dir: str, doc_name: str, llm: Any = None) -> Optional
     apart from earlier editions when they are searched together. Read once per
     copy (cached beside the earlier editions, keyed by size and modification
     time) and None when no date can be read."""
+    return _cached_edition(
+        os.path.join(corpus_dir, doc_name), os.path.join(editions_dir(corpus_dir), _CURRENT_LABELS), doc_name, llm
+    )
+
+
+def document_edition(path: str, cache_path: str, llm: Any = None) -> Optional[Edition]:
+    """The edition of any document, wherever it is kept, read once per copy and
+    cached in ``cache_path`` (keyed by the file's path, size and modification
+    time); None when no date can be read."""
+    return _cached_edition(path, cache_path, path, llm)
+
+
+def _cached_edition(path: str, cache_path: str, entry: str, llm: Any = None) -> Optional[Edition]:
+    """``read_edition`` of ``path``, kept under ``entry`` in the JSON file at
+    ``cache_path`` until the file's size or modification time changes."""
     import json
 
-    path = os.path.join(corpus_dir, doc_name)
     try:
         stat = os.stat(path)
     except OSError:
         return None
     key = f"{stat.st_size}:{int(stat.st_mtime)}"
-    cache_path = os.path.join(editions_dir(corpus_dir), _CURRENT_LABELS)
     try:
         with open(cache_path, encoding="utf-8") as handle:
             cache = json.load(handle)
     except (OSError, ValueError):
         cache = {}
-    entry = cache.get(doc_name) if isinstance(cache, dict) else None
-    if isinstance(entry, dict) and entry.get("key") == key:
-        if not entry.get("published") and entry.get("tax_year") is None:
+    cached = cache.get(entry) if isinstance(cache, dict) else None
+    if isinstance(cached, dict) and cached.get("key") == key:
+        if not cached.get("published") and cached.get("tax_year") is None:
             return None
-        return Edition(published=entry.get("published"), tax_year=entry.get("tax_year"))
+        return Edition(published=cached.get("published"), tax_year=cached.get("tax_year"))
     edition = read_edition(path, llm)
     if llm is None:
         return edition  # nothing printed could be read; do not cache that
     cache = cache if isinstance(cache, dict) else {}
-    cache[doc_name] = {"key": key, "published": edition.published if edition else None,
-                       "tax_year": edition.tax_year if edition else None}
+    cache[entry] = {"key": key, "published": edition.published if edition else None,
+                    "tax_year": edition.tax_year if edition else None}
     try:
         with open(cache_path, "w", encoding="utf-8") as handle:
             json.dump(cache, handle, indent=1, sort_keys=True)

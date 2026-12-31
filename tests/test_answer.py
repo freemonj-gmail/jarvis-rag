@@ -1510,6 +1510,62 @@ class CascadeTriggerTests(unittest.TestCase):
         )
 
 
+class AnswerYearTests(unittest.TestCase):
+    """An answer to a question naming one year that comes only from documents
+    printed for another tax year is not taken as the answer: the 2024 Pub 17 in
+    a tax folder answered "in 2023" with its own figure."""
+
+    _EVIDENCE = ["- guide.pdf, page 37: The person's gross income must be less than $5,050.",
+                 "- notice.pdf, page 1: The limit for 2027 is $25,500.",
+                 "- letter.emlx: Your 2023 statement is attached."]
+
+    def _editions(self, years):
+        from jarvisrag.docsync.editions import Edition
+        return lambda path, cache, llm: Edition(published="2025-01", tax_year=years.get(os.path.basename(path)))
+
+    def _check(self, query, answer, years):
+        import jarvisrag.answer.pipeline as ans
+        from jarvisrag.answer.turn import Turn
+        turn = Turn(user_query=query, prior={})
+        turn.effective_query, turn.evidence_lines, turn.response_text = query, list(self._EVIDENCE), answer
+        with patch("jarvisrag.answer.pipeline.source_paths", side_effect=lambda name: {f"/docs/{name}"}), \
+                patch("jarvisrag.docsync.editions.document_edition", side_effect=self._editions(years)):
+            return ans._answer_for_another_year(turn, ans.QueryRuntime(all_docs=[], llm=Mock(), doc_retriever=object()))
+
+    def test_the_year_of_a_cited_document_is_compared_with_the_year_asked(self):
+        answer = "It must be less than $5,050 (guide.pdf, page 37)."
+        self.assertEqual(self._check("What was the limit in 2023?", answer, {"guide.pdf": 2024}), (2023, 2024, "guide.pdf"))
+        self.assertIsNone(self._check("What was the limit in 2024?", answer, {"guide.pdf": 2024}))
+        # No printed tax year, two years named, or only an email cited: nothing to judge.
+        self.assertIsNone(self._check("What is the limit for 2027?", "It is $25,500 (notice.pdf).", {}))
+        self.assertIsNone(self._check("How did it change from 2023 to 2024?", answer, {"guide.pdf": 2024}))
+        self.assertIsNone(self._check("What did the 2023 letter say?", "It was attached (letter.emlx).", {"letter.emlx": 2022}))
+
+    def test_an_answer_for_another_year_searches_on_and_says_so_when_nothing_is_found(self):
+        import jarvisrag.answer.pipeline as ans
+        from jarvisrag.answer import verdicts as answer_verdicts
+
+        def run(cascade_result):
+            runtime = ans.QueryRuntime(all_docs=[], llm=Mock(), doc_retriever=object(),
+                                       domains=[Domain(name="guides", retriever=object(), match_any=["guide"])])
+            cascade = Mock(return_value=cascade_result)
+            with _patch_answer("_retrieve_query_supported_evidence", return_value=(list(self._EVIDENCE[:1]), [])
+            ), _patch_answer("fetch_mcp_evidence", return_value=[]
+            ), _patch_answer("_answer_with_review_loop", return_value=("It must be less than $5,050 (guide.pdf, page 37).", True, "ok")
+            ), _patch_answer("_answer_completeness", return_value=answer_verdicts.ANSWER_COMPLETE
+            ), _patch_answer("_cascade_domain_answer", cascade
+            ), patch("jarvisrag.answer.pipeline.source_paths", side_effect=lambda name: {f"/docs/{name}"}
+            ), patch("jarvisrag.docsync.editions.document_edition", side_effect=self._editions({"guide.pdf": 2024})
+            ), contextlib.redirect_stdout(io.StringIO()):
+                turn = ans.handle_query("What was the income limit in 2023?", runtime)
+            return turn, cascade
+
+        turn, cascade = run(None)
+        cascade.assert_called_once()
+        self.assertTrue(turn["response_text"].startswith(
+            "Note: this comes from guide.pdf, which is for the 2024 tax year, not 2023; I found nothing for 2023."))
+
+
 class StickyDomainRoutingTests(unittest.TestCase):
     """A follow-up keeps the previous turn's domain; a new question does not
     inherit it, however relevant that domain happens to look."""

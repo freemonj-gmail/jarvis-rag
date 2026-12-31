@@ -152,6 +152,15 @@ earlier editions together, with the current edition's passages labelled by year.
 A follow-up is never routed straight to earlier editions; it goes through the
 same verdict.
 
+A question that names one year reaches the fallback even when an answer was found,
+if every document that answer cites is printed for another tax year — wherever
+the document is kept, including your own folders (a 2024 Publication 17 in a tax
+folder answering "in 2023"). Each cited document's edition is read from the
+document itself, once per copy (cached in `jarvis_storage/document_editions.json`);
+only a printed tax year counts, not a publication date, and emails are not
+editions. When no source holds that year, the answer is kept and says which tax
+year it comes from.
+
 To add an earlier edition yourself — one the publisher still hosts, or a copy
 restored from a backup — name the set, the document and the file or URL; it is
 refused unless it is for an earlier year than the current copy:

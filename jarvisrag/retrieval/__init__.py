@@ -168,7 +168,7 @@ def _source_nodes_to_evidence_lines(source_nodes: list[object], max_items: int =
             label += f", page {page_number}"
 
         compact = " ".join(normalize_text(node_text).split())
-        _remember_email_header(metadata)
+        _remember_source(metadata)
         evidence_lines.append(f"- {label}: {compact[:4000]}")
     return evidence_lines
 
@@ -185,12 +185,26 @@ _EMAIL_HEADERS: dict[str, tuple[str, str]] = {}
 _ZONE_COMMENT_RE = re.compile(r"\s*\([^()]*\)\s*$")
 
 
-def _remember_email_header(metadata: dict) -> None:
-    sent = " ".join(str(metadata.get("email_date") or "").split())
+# Each evidence file's full path(s), by file name: evidence is labelled by file
+# name alone, and the same name can be in several folders ("p17.pdf" in two
+# tax-year folders). Read when the edition of a cited document is needed.
+_FILE_PATHS: dict[str, set[str]] = {}
+
+
+def _remember_source(metadata: dict) -> None:
     name = os.path.basename(str(metadata.get("file_name") or metadata.get("file_path") or ""))
+    path = str(metadata.get("file_path") or "")
+    if name and path:
+        _FILE_PATHS.setdefault(name, set()).add(path)
+    sent = " ".join(str(metadata.get("email_date") or "").split())
     if sent and name:
         subject = " ".join(str(metadata.get("email_subject") or "").split())
         _EMAIL_HEADERS[name] = (subject, _ZONE_COMMENT_RE.sub("", sent))
+
+
+def source_paths(file_name: str) -> set[str]:
+    """The full paths of the files named ``file_name`` seen in evidence."""
+    return set(_FILE_PATHS.get(file_name, set()))
 
 
 def email_header(file_name: str) -> tuple[str, str]:
@@ -253,7 +267,7 @@ def _source_nodes_to_query_evidence_lines(
             continue
 
         metadata = getattr(node, "metadata", {}) or {}
-        _remember_email_header(metadata)
+        _remember_source(metadata)
         node_fname = str(metadata.get("file_name") or "").lower()
         node_fpath = str(metadata.get("file_path") or "").lower()
         is_source_hinted = bool(hint_basenames) and any(

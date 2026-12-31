@@ -10,6 +10,7 @@ refine), ``verdicts``, ``grounding``, ``fallbacks``, ``clarify``, ``domains``,
 """
 
 import os
+import re
 
 from jarvisrag.answer.math import solve_math_query, suggest_math_correction
 from jarvisrag.answer.runtime import QueryRuntime
@@ -17,7 +18,12 @@ from jarvisrag.answer.turn import Turn
 from jarvisrag.common.dates import with_explicit_dates
 from jarvisrag.config import debug_print
 from jarvisrag.mcp.connector import fetch_mcp_evidence
-from jarvisrag.retrieval import _evidence_lines_for_turn, _retrieve_query_supported_evidence, _retriever_holds_files
+from jarvisrag.retrieval import (
+    _evidence_lines_for_turn,
+    _retrieve_query_supported_evidence,
+    _retriever_holds_files,
+    source_paths,
+)
 from jarvisrag.speech import _resolve_spoken_tokens, SilentSpeaker, _spoken_response_text
 from jarvisrag.text.query import (
     _effective_query_for_turn,
@@ -53,6 +59,7 @@ from jarvisrag.answer.previews import (
 )
 from jarvisrag.answer.evidence import _budget_combined_evidence, _evidence_budget, _evidence_source_labels
 from jarvisrag.answer.domains import (
+    _NAMED_YEAR_RE,
     _cascade_domain_answer,
     _corpus_relevance,
     _domains_for_turn,
@@ -488,6 +495,48 @@ def _named_file_in_evidence(turn: Turn) -> bool:
     )
 
 
+_EVIDENCE_PAGE_RE = re.compile(r",\s*page\s*\d+\s*$", re.IGNORECASE)
+
+
+def _answer_for_another_year(turn: Turn, runtime: QueryRuntime) -> tuple[int, int, str] | None:
+    """(the year asked, the year it is from, the file) when an answer to a
+    question naming one year comes only from documents printed for another
+    tax year: a 2024-year Pub 17 in a tax folder answered "in 2023" with its
+    own figure. Each cited document's edition is read from the document
+    itself, wherever it is kept; only a printed tax year counts (a notice
+    published in 2026 about 2027 limits is not "for 2026"), and an email has a
+    sent date, not an edition. None when any cited document is for the year
+    asked, or none states its tax year."""
+    from jarvisrag.answer.bootstrap import PERSIST_DIR
+    from jarvisrag.docsync.editions import document_edition
+    from jarvisrag.extraction.cache import _EMAIL_EXTENSIONS
+
+    years = {int(year) for year in _NAMED_YEAR_RE.findall(turn.effective_query or "")}
+    if len(years) != 1 or runtime.llm is None:
+        return None
+    asked = years.pop()
+    names = []
+    for line in turn.evidence_lines:
+        name = _EVIDENCE_PAGE_RE.sub("", str(line).lstrip("- ").split(": ", 1)[0]).strip()
+        if name and name not in names and not name.lower().endswith(_EMAIL_EXTENSIONS):
+            names.append(name)
+    # The files the answer cites; the References only when it cites none (they
+    # can list a file the answer did not use).
+    cited = [name for name in names if name in turn.response_text] or [
+        name for name in names if any(name in str(ref) for ref in turn.home_evidence_refs or [])]
+    cache = os.path.join(PERSIST_DIR, "document_editions.json")
+    other: tuple[int, int, str] | None = None
+    for name in cited:
+        for path in sorted(source_paths(name)):
+            edition = document_edition(path, cache, runtime.llm)
+            if edition is None or edition.tax_year is None:
+                continue
+            if edition.tax_year == asked:
+                return None
+            other = other or (asked, edition.tax_year, name)
+    return other
+
+
 def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     """Failure-triggered domain cascade (G1): the primary answer (home/main +
     any keyword-routed domain) did not fully answer -- either it failed
@@ -525,6 +574,14 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
     if turn.review_passed and cascade_possible:
         turn.answer_completeness = _answer_completeness(turn.effective_query, turn.response_text, runtime.llm)
     primary_unanswered = (not turn.review_passed) or turn.answer_completeness != ANSWER_COMPLETE
+    other_year = None
+    if turn.review_passed and (turn.answer_completeness == ANSWER_COMPLETE or not cascade_possible):
+        other_year = _answer_for_another_year(turn, runtime)
+        if other_year:
+            debug_print(f"[debug] Answer is for {other_year[1]} ({other_year[2]}), not {other_year[0]}; "
+                        "searching for the year asked.")
+            primary_unanswered = True
+    adopted = False
     if primary_unanswered and cascade_possible:
         cascade = _cascade_domain_answer(
             turn.effective_query, unconsulted, turn.mcp_evidence, runtime.llm
@@ -550,6 +607,13 @@ def _cascade_to_unconsulted_domains(turn: Turn, runtime: QueryRuntime) -> None:
             ]
             turn.answer_was_dismissive = False
             turn.offered_closest_match = bool(cascade.get("closest_match"))
+            adopted = True
+    if other_year and not adopted:
+        asked, edition_year, name = other_year
+        turn.response_text = (
+            f"Note: this comes from {name}, which is for the {edition_year} tax year, not {asked}; "
+            f"I found nothing for {asked}.\n\n{turn.response_text}"
+        )
 
 
 def _check_evidence_topic(turn: Turn, runtime: QueryRuntime) -> None:
