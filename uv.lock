@@ -2250,7 +2250,7 @@ wheels = [
 
 [[package]]
 name = "my-python-examples"
-version = "1.76.2"
+version = "1.76.3"
 source = { virtual = "." }
 dependencies = [
     { name = "beautifulsoup4" },
