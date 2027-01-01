@@ -49,6 +49,7 @@ from jarvisrag.answer.verdicts import (
 )
 from jarvisrag.answer.fallbacks import _answer_from_general_knowledge, _evidence_present_fallback
 from jarvisrag.answer.identity import answer_about_self
+from jarvisrag.answer.calculations import _document_arithmetic_note
 from jarvisrag.answer.synthesis import _answer_with_review_loop, _author_from_evidence
 from jarvisrag.answer.clarify import _clarifying_question_from_evidence, _dead_end_response
 from jarvisrag.answer.display import _format_response_for_display, _home_files_in_evidence
@@ -127,6 +128,11 @@ def handle_query(
             _resolve_unanswered(turn, runtime)
         else:
             _clarify_hedged_answer(turn, runtime)
+            if not turn.awaiting_clarification:
+                note = _document_arithmetic_note(turn.response_text, turn.evidence_lines)
+                if note:
+                    debug_print("[debug] Added the document's arithmetic beside the answer.")
+                    turn.response_text = f"{turn.response_text.rstrip()}\n\n{note}"
 
         print(f"Jarvis: {_format_response_for_display(turn.response_text, turn.excluded_for_display, turn.home_evidence_refs, turn.domain_superseded)}\n")
         _speak_answer(tts, runtime.llm, turn.response_text, _evidence_source_labels(turn.evidence_lines))

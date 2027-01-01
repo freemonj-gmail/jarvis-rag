@@ -268,6 +268,17 @@ and adds each result to the evidence as a "Calculated by Jarvis" line, which the
 answer may then state (that label is never printed or spoken). A question read as
 stated ("What is my escrow shortage?") asks for no calculation.
 
+**A document's own arithmetic beside an answer.** When an answer gives an amount
+written with cents that, in the same document, is one of its amounts minus another
+— a bill's "Total Annual Amount Due" that is the total charge minus a payment
+already made — Jarvis adds a note saying so ("Note: in the bill, 650.40 is 1,300.80
+minus 650.40"), unless the answer already gives
+both amounts. A bill labels its remaining balance as if it were the year's charge,
+and the model read it that way however it was instructed; the note puts the whole
+charge and the payment beside the answer without relying on the model's reading.
+Only amounts from one document combine, and whole numbers (limits, counts, years)
+are never used.
+
 **Dates and the time between them.** A time named relative to when the question
 is asked is given its date from the system clock before the question is searched
 and answered: "last year" is read as "last year (2025)", "two years ago" as

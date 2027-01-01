@@ -485,6 +485,35 @@ class MathLaneTests(unittest.TestCase):
         ], lines
         assert "[[Monday, March 2, 2026 at 10:15 AM]]" in model.checked[0] and "[[today]]" in model.checked[1], model.checked
 
+    def test_an_amount_left_after_a_payment_is_shown_with_its_arithmetic(self):
+        # A statement labels what is left to pay "Total Annual Amount Due"; an
+        # answer giving it shows the whole charge and what was paid beside it.
+        from jarvisrag.answer.calculations import _document_arithmetic_note
+
+        evidence = ["- Invoice_2030.pdf, page 1: TOTAL 2,400.50 PRIOR PAYMENTS 1200.25 Total Annual Amount Due : 1,200.25",
+                    "- Other.pdf: A separate 3,600.75 charge."]
+        note = _document_arithmetic_note("The 2030 fee was $1,200.25 (Invoice_2030.pdf, page 1).", evidence)
+        self.assertEqual(note, "Note: in Invoice_2030.pdf, 1,200.25 is 2,400.50 minus 1,200.25.")
+        # Nothing to add when the answer gives the whole arithmetic, a whole amount, or
+        # an amount that combines only with figures from another document.
+        self.assertEqual(_document_arithmetic_note("$2,400.50, of which $1,200.25 paid and $1,200.25 due.", evidence), "")
+        self.assertEqual(_document_arithmetic_note("The limit is $25,500.", ["- n.pdf: from $24,500 to $25,500 (1,000)"]), "")
+        self.assertEqual(_document_arithmetic_note("It was $2,400.50.", evidence), "")
+
+    def test_answers_never_show_or_speak_the_calculated_label(self):
+        # The evidence label for computed results is internal: Jarvis never refers
+        # to itself in the third person in what it prints or says.
+        from jarvisrag.answer.calculations import _document_arithmetic_note
+        from jarvisrag.answer.display import _format_response_for_display
+        from jarvisrag.speech import _spoken_response_text
+
+        evidence = ["- Invoice_2030.pdf, page 1: TOTAL 2,400.50 PRIOR PAYMENTS 1200.25 Amount Due : 1,200.25"]
+        answer = "The fee rose about 4.5 percent (Calculated by Jarvis). The amount due was $1,200.25."
+        answer += "\n\n" + _document_arithmetic_note(answer, evidence)
+        for text in (_format_response_for_display(answer, None, []), _spoken_response_text(answer, [])):
+            self.assertNotIn("calculated by jarvis", text.lower())
+            self.assertIn("2,400.50 minus 1,200.25", text)
+
     def test_an_emails_sent_date_is_shown_to_the_date_calculation_only(self):
         # A later part of a forwarded message shows the original's date, not when
         # it was forwarded. The sent date comes from the message's own metadata:

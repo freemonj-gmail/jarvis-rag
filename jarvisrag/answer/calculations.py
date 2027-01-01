@@ -320,3 +320,56 @@ def _calculation_evidence(user_query: str, evidence_lines: list[str], llm_client
     for line in lines:
         debug_print(f"[debug] {line}")
     return lines
+
+
+# An amount written with cents ("1,250.40", "-85.10"), the form bills, invoices
+# and statements print; whole numbers (limits, counts, years) are left alone.
+_CENTS_AMOUNT_RE = re.compile(r"(?<![\w.,])-?\$?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?![\d])")
+
+
+_EVIDENCE_PAGE_SUFFIX_RE = re.compile(r",\s*page\s*\d+\s*$", re.IGNORECASE)
+
+
+_MAX_ARITHMETIC_NOTES = 2
+
+
+def _cents_amounts(text: str) -> set[Decimal]:
+    return {Decimal(raw.replace(",", "")) for raw in _CENTS_AMOUNT_RE.findall(text or "")}
+
+
+def _document_arithmetic_note(answer: str, evidence_lines: list[str]) -> str:
+    """A note showing how an amount the answer gives comes out of
+    other amounts in the same document ("650.40 is 1,300.80 minus
+    650.40"), when the answer does not already give both. A bill labels what
+    is left to pay after a payment "Total Annual Amount Due", and the model
+    answered with it as the year's charge however it was instructed; the
+    document's own arithmetic shows the whole charge and what was paid beside
+    it, for any bill, invoice or statement. Only amounts written with cents in
+    one document count, so unrelated figures cannot combine. "" when none."""
+    stated = {amount for amount in _cents_amounts(answer) if amount > 0}
+    if not stated:
+        return ""
+    by_document: dict[str, set[Decimal]] = {}
+    for line in evidence_lines:
+        label, _, body = str(line).lstrip("- ").partition(": ")
+        name = _EVIDENCE_PAGE_SUFFIX_RE.sub("", label).strip()
+        if body and name and name != CALCULATED_LABEL:
+            by_document.setdefault(name, set()).update(abs(a) for a in _cents_amounts(body))
+    notes: list[str] = []
+    for result in sorted(stated, reverse=True):
+        for name, amounts in sorted(by_document.items()):
+            if result not in amounts:
+                continue
+            for whole in sorted(amounts, reverse=True):
+                part = whole - result
+                if whole <= result or part <= 0 or part not in amounts or {whole, part} <= stated:
+                    continue
+                notes.append(f"in {name}, {result:,.2f} is {whole:,.2f} minus {part:,.2f}")
+                break
+            if len(notes) >= _MAX_ARITHMETIC_NOTES:
+                break
+        if len(notes) >= _MAX_ARITHMETIC_NOTES:
+            break
+    if not notes:
+        return ""
+    return "Note: " + "; ".join(notes) + "."
