@@ -138,6 +138,20 @@ If that passes, your Python environment is set up correctly. To exercise the ful
 runtime (models + vector backend), make sure Ollama (and Milvus, if using it) are
 running, then use the **Run** command below.
 
+### 8. Check for new releases (optional)
+
+`scripts/release_watch.py` lists, for every part of Jarvis, the version installed, the
+newest release and where to read what changed: Python packages, the native tools above,
+Python, uv, Ollama, Milvus (give your Milvus Docker compose file), the models named in the
+code, and open Dependabot security alerts. It only reports; it never upgrades anything.
+
+```bash
+uv run python scripts/release_watch.py --since 2026-12-01 --milvus-compose /path/to/docker-compose.yml
+```
+
+Releases published after `--since` are marked NEW. Upgrade a part only when its release
+notes suggest a gain for Jarvis and the test suites confirm it.
+
 ## Run
 
 ```bash

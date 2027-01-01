@@ -4,7 +4,7 @@
 
 **Current model:** `gemma4:26b-mlx` (Gemma 4 26B-A4B, a 4-bit MLX mixture-of-experts build,
 run locally through Ollama).
-**Last checked:** December 24, 2026.
+**Last checked:** January 1, 2027.
 
 Jarvis's answer model is not chosen once and forgotten. New open-weight models appear
 often, and each promising one is tested against the current model on Jarvis's own work
@@ -88,6 +88,21 @@ What the round showed:
 
 **Decision: keep Gemma 4.** Both candidates failed the hard gates for forbidden claims,
 spoken leaks and answer time, with and without the fairness adjustment.
+
+## January 2027
+
+Candidate: the 8-bit build of the same model (`gemma4:26b-mxfp8`), tried on one known
+weakness: reading which amount on a bill is the year's charge when the bill also shows
+payments and a remaining balance. Same Ollama (0.40.16), same documents and questions,
+three runs each.
+
+- It corrected one of the questions the current build misreads, but misread the same
+  balance line on the others in every run, exactly as the current build does.
+- It uses more memory (37 GB against 28 GB in the same test).
+
+**Decision: keep the current build.** The misread comes from how the bill labels its
+balance, not from the model's precision, so it is being fixed in Jarvis itself.
+Mistral 5 Nano is still labelled a preview release.
 
 ## Queued for testing
 

@@ -67,7 +67,8 @@ jarvisrag/             # Umbrella package (organized by function)
     mail.py            #   Apple Mail staging: account/mailbox scope, attachment mirror
   evaluation/          # Privacy-safe retrieval, answer-quality, speech-wording and voice harnesses, regression gate
 scripts/               # Evaluation CLIs (evaluate_retrieval.py, evaluate_answers.py, evaluate_speech.py, evaluate_voice.py),
-                       # benchmarks, and the out-of-process Chatterbox TTS worker
+                       # benchmarks, the monthly release watch (release_watch.py), and the out-of-process
+                       # Chatterbox TTS worker
 tests/                 # Unit + smoke + Milvus tests
 jarvis_storage/        # Generated data, outside the code package (gitignored): persistent index,
                        # extraction cache, synced corpora, evaluation files, MCP tokens
