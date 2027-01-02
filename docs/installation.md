@@ -20,9 +20,9 @@ whether it is required or only needed for a specific feature.
     resolved only on macOS). No manual OCR setup is needed.
   - Off macOS, OCR falls back to **Tesseract + EasyOCR** (see the native tools
     below).
-- **Python >= 3.13** (tested on 3.13 and 3.14). The repo pins **3.14.8** in
-  `.python-version`; `uv sync` installs a uv-managed 3.14.8 if needed
-  (`uv python install 3.14.8`).
+- **Python >= 3.13** (tested on 3.13 and 3.14). The repo pins **3.14.11** in
+  `.python-version`; `uv sync` installs a uv-managed 3.14.11 if needed
+  (`uv python install 3.14.11`).
 - **[uv](https://docs.astral.sh/uv/)** for dependency management and running the app.
 - **Disk / memory** — the models are large (the default LLM is a 26B
   Mixture-of-Experts model, ~18 GB, and the `bge-m3` embedding model is ~2 GB).
